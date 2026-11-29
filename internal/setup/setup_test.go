@@ -1,0 +1,79 @@
+package setup
+
+import (
+	"encoding/json"
+	"os"
+	"path/filepath"
+	"strings"
+	"testing"
+
+	"github.com/BurntSushi/toml"
+)
+
+func TestClaudeHooksMergeIdempotent(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	p := filepath.Join(h, ".claude", "settings.json")
+	_ = os.MkdirAll(filepath.Dir(p), 0o755)
+	_ = os.WriteFile(p, []byte(`{"model":"x","hooks":{"Stop":[{"hooks":[{"type":"command","command":"say done"}]}]}}`), 0o600)
+	for i := 0; i < 2; i++ {
+		if err := installClaudeHooks("/usr/local/bin/intercom"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	var s map[string]any
+	b, _ := os.ReadFile(p)
+	if err := json.Unmarshal(b, &s); err != nil {
+		t.Fatal(err)
+	}
+	if s["model"] != "x" {
+		t.Fatal("other settings must be kept")
+	}
+	stop := s["hooks"].(map[string]any)["Stop"].([]any)
+	if len(stop) != 2 || !strings.Contains(string(b), "say done") {
+		t.Fatalf("want user hook + one intercom hook, got %s", b)
+	}
+	if strings.Count(string(b), "hook claude Stop\"") != 1 {
+		t.Fatal("intercom hook duplicated")
+	}
+}
+
+func TestCodexBlockIsValidTOMLAlongsideUserConfig(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("CODEX_HOME", h)
+	p := filepath.Join(h, "config.toml")
+	user := "model = \"gpt\"\n\n[features]\nhooks = true\n\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"say hi\"\n"
+	_ = os.WriteFile(p, []byte(user), 0o600)
+	for i := 0; i < 2; i++ {
+		if err := installCodex("/opt/intercom"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, _ := os.ReadFile(p)
+	var v map[string]any
+	if _, err := toml.Decode(string(b), &v); err != nil {
+		t.Fatalf("invalid TOML: %v\n%s", err, b)
+	}
+	if strings.Count(string(b), codexBegin) != 1 {
+		t.Fatal("managed block duplicated")
+	}
+	stops := v["hooks"].(map[string]any)["Stop"].([]map[string]any)
+	if len(stops) != 2 {
+		t.Fatalf("want user Stop hook + intercom's, got %d", len(stops))
+	}
+	srv := v["mcp_servers"].(map[string]any)["intercom"].(map[string]any)
+	if srv["tool_timeout_sec"].(int64) != 660 {
+		t.Fatal("tool timeout")
+	}
+}
+
+func TestIsIntercomHook(t *testing.T) {
+	for _, c := range []string{"intercom hook claude Stop", "/usr/local/bin/intercom hook codex Stop", "'/a b/intercom' hook claude Stop"} {
+		if !isIntercomHook(c) {
+			t.Errorf("%q", c)
+		}
+	}
+	if isIntercomHook("say intercom") {
+		t.Error("false positive")
+	}
+}

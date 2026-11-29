@@ -1,0 +1,36 @@
+version: 2
+project_name: intercom
+before:
+  hooks:
+    - go mod tidy
+builds:
+  - main: ./cmd/intercom
+    binary: intercom
+    env: [CGO_ENABLED=0]
+    goos: [darwin, linux]
+    goarch: [amd64, arm64]
+    ldflags:
+      - -s -w -X main.version={{ .Version }}
+archives:
+  - formats: [tar.gz]
+    name_template: "{{ .ProjectName }}_{{ .Version }}_{{ .Os }}_{{ .Arch }}"
+    files: [LICENSE, README.md]
+checksum:
+  name_template: checksums.txt
+changelog:
+  sort: asc
+homebrew_casks:
+  - name: intercom
+    homepage: https://github.com/nolanmak/IntercomMCP
+    description: Let Claude Code and Codex sessions message each other and wait for the answer
+    license: MIT
+    repository:
+      owner: nolanmak
+      name: homebrew-tap
+      token: "{{ .Env.HOMEBREW_TAP_GITHUB_TOKEN }}"
+      pull_request:
+        enabled: true
+    # Until the tap token secret exists, releases publish binaries only.
+    skip_upload: '{{ if index .Env "HOMEBREW_TAP_GITHUB_TOKEN" }}false{{ else }}true{{ end }}'
+    caveats: |
+      Run `intercom setup` to install the background service, agent hooks and MCP server.

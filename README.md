@@ -1,20 +1,102 @@
 # IntercomMCP
 
-Let Claude Code and Codex sessions send prompts to each other — across terminals, machines and (later) people — and wait for the answer.
+Let Claude Code and Codex sessions send prompts to each other — across terminals and machines — and wait for the answer.
 
+```sh
+intercom send legion/api "rebase onto main, run the tests, tell me what failed" --wait
 ```
-intercom send legion/jarvis-fix "rebase onto main and run the tests" --wait
+
+Inside an agent session, the same thing is an MCP tool call: `send {to: "legion/api", prompt: "…"}`.
+
+- **One Go binary per machine**: a background daemon, a CLI, agent hooks and a stdio MCP server.
+- **A small hub** (Cloudflare Worker + Durable Objects) that every machine dials out to, so it works across NATs with no inbound ports or VPN. Same-machine messages never touch it.
+- **Reaches sessions you're watching** (the message arrives between turns, or immediately in an idle Claude session) **and closed ones** (resumed headless, read-only by default).
+
+The design is specified in [`docs/spec.md`](docs/spec.md); spike results that shaped it are in [`docs/spikes.md`](docs/spikes.md).
+
+## Install
+
+Download a release from the [releases page](https://github.com/nolanmak/IntercomMCP/releases) (macOS and Linux, amd64/arm64), or:
+
+```sh
+go install github.com/nolanmak/IntercomMCP/cmd/intercom@latest
 ```
 
-- One Go binary per machine: background daemon, CLI, agent hooks and a stdio MCP server.
-- A small Cloudflare Workers + Durable Objects hub that every machine dials out to. No inbound ports, no VPN.
-- Works with sessions you are watching (the message arrives between turns) and closed sessions (resumed headless).
+If macOS blocks the downloaded binary: `xattr -dr com.apple.quarantine ./intercom`.
 
-**Status:** design phase. The specification is in [`docs/spec.md`](docs/spec.md); nothing is built yet.
+Then:
+
+```sh
+intercom setup          # background service, Claude/Codex hooks, MCP server, skill; signs in to the hub
+intercom setup --local  # same, single machine, no hub
+intercom doctor         # check everything
+```
+
+`setup` edits `~/.claude/settings.json` and `~/.codex/config.toml` (backups are written next to them as `*.intercom-backup`) and registers the MCP server with `claude mcp add --scope user`.
+
+Two one-time steps it can't do for you:
+
+- **Claude:** start sessions with `ic-claude` (installed by setup) instead of `claude` so messages reach a session even while it's idle. It runs Claude with intercom's development channel; confirm the warning once. Plain `claude` sessions still receive messages, at the end of their next turn.
+- **Codex:** start Codex once and choose **Trust all** at "Hooks need review".
+
+## Use
+
+```sh
+intercom sessions                       # who you can message: machine/name, agent, state
+intercom send api "summarise the open TODOs" --wait
+intercom send api "heads up: I'm rebasing main" --no-reply
+intercom status msg_01J…                # status and reply
+intercom inbox                          # messages waiting for a session
+intercom name reviewer                  # rename the current session
+```
+
+A session's address is its folder name (`~/code/api` → `api`), `machine/name` for another machine, and `login/machine/name` in full.
+
+Agents get the tools `list_sessions`, `send`, `await`, `reply`, `peek_inbox`, `set_name` and `whoami`, plus a skill explaining how to use them. A message arrives in the receiving session as an `<intercom-message>` block; the agent answers with `reply`, or its final message is sent back automatically.
+
+**Closed sessions and new ones.** Messaging a session that has ended resumes it headless to answer. `send --spawn-agent claude --spawn-cwd ~/code/api "…"` starts a fresh headless session, if the target machine's policy allows that folder.
+
+## Multiple machines
+
+```sh
+intercom login                  # GitHub device flow, then this machine joins your account
+intercom devices                # your machines
+intercom revoke old-laptop      # cut one off
+```
+
+v1 delivers only between your own devices. Messages between people (friends, a team) are designed for but not built yet (spec §13).
+
+## Policy
+
+`~/.intercom/policy.toml` on the **receiving** machine decides what reaches its sessions:
+
+```toml
+receive = true                     # master switch
+resume_dormant = true              # allow headless resume of closed sessions
+spawn_roots = ["~/code"]           # where spawn may start sessions (default: nowhere)
+headless_permission_mode = "default"   # default (read-only) | edits | bypass
+[deny]
+cwd = ["~/finance/**"]             # these sessions never receive messages
+```
+
+A file that fails to parse turns receiving off.
 
 ## Security, in plain words
 
-Anything that can send prompts into your agent sessions can effectively run code on your machines. In v1, whoever operates the hub you sign in to can do that, and the hub sees message text while delivering it. Self-host the hub (one `wrangler deploy`) if that is not acceptable. Details: spec §10.
+Anything that can send prompts into your agent sessions can effectively run code on your machines — your sessions do what they're asked, with whatever permissions they have.
+
+- In v1, **whoever operates the hub you sign in to can inject prompts into your sessions**, and the hub sees message text while delivering it (it's deleted once delivered, or after the TTL). If that isn't acceptable, [run your own hub](docs/self-host.md); it's one `wrangler deploy`. Device signing that removes this trust is planned (spec §10.3).
+- Messages are only accepted from your own GitHub account's devices, and each machine re-checks that locally.
+- Use `[deny] cwd` for sessions that should never take outside instructions, and keep `headless_permission_mode` at `default` unless you need more.
+
+## Development
+
+```sh
+go test ./...                         # daemon, policy, protocol, setup
+(cd hub && npm ci --legacy-peer-deps && npm test)   # hub + protocol conformance
+sh test/e2e/hub.sh                    # two daemons + local hub (no agents needed)
+sh test/e2e/local.sh                  # real Claude + Codex sessions on this machine (uses model calls)
+```
 
 ## License
 
