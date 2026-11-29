@@ -627,7 +627,7 @@ default hub URL. v2 device signing (§13) removes it.
 - Token format `ic1.<user_id>.<device_id>.<32 random bytes, base64url>`; the hub stores SHA-256 of the
   secret part in the user's `UserHub`. The `user_id` prefix routes the request to the right DO; the DO
   verifies the hash. Tokens don't expire; revocation is the control.
-- **Allowlist** (hub env `ALLOWED_GITHUB_IDS`, comma-separated numeric ids; empty = open sign-up) is
+- **Allowlist** (hub secret `ALLOWED_GITHUB_IDS`, comma-separated numeric ids; unset = open sign-up; a secret so redeploys can't reset it) is
   checked at exchange **and on every `/v1/connect`**, so removing an id cuts off all its devices at
   their next connection. Changing the variable redeploys the Worker, which drops current sockets, so in
   practice the cut-off is immediate.
@@ -753,7 +753,7 @@ and answering with `reply`; ignoring a message id already handled (R6); not send
 | O3 | ~~Codex hooks (S3)~~ resolved: Claude-compatible hooks after one-time trust | — | done |
 | O4 | ~~Session-id discovery (S4)~~ resolved | — | done |
 | O5 | ~~Claude resume / `-p` hooks (S5)~~ resolved | — | done |
-| O6 | Official hub domain | default hub URL constant | Nolan, before Stage 3 |
+| O6 | ~~Official hub domain~~ deployed at `intercom-hub.nolanmak7.workers.dev` (allowlisted); a custom domain and OAuth App (device flow) can follow | — | done |
 | O7 | Codex skills directory | §12 step 5 | Stage 3 |
 
 ★ = load-bearing.

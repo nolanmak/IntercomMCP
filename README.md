@@ -59,12 +59,13 @@ Agents get the tools `list_sessions`, `send`, `await`, `reply`, `peek_inbox`, `s
 ## Multiple machines
 
 ```sh
-intercom login                  # GitHub device flow, then this machine joins your account
+intercom login --github-token "$(gh auth token)"   # sign in with your GitHub CLI token
+intercom login                  # or the GitHub device flow, on hubs with an OAuth App configured
 intercom devices                # your machines
 intercom revoke old-laptop      # cut one off
 ```
 
-v1 delivers only between your own devices. Messages between people (friends, a team) are designed for but not built yet (spec §13).
+The official hub (`https://intercom-hub.nolanmak7.workers.dev`, the default) currently accepts sign-ins from an allowlist; [run your own](docs/self-host.md) to use it with your account. v1 delivers only between your own devices. Messages between people (friends, a team) are designed for but not built yet (spec §13).
 
 ## Policy
 
