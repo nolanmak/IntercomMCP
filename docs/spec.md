@@ -1,6 +1,6 @@
 # IntercomMCP — Specification
 
-Status: **v0.5** (implemented) (2026-11-28). This document is the source of truth. Coding agents build what is
+Status: **v0.6** (implemented) (2026-11-28). This document is the source of truth. Coding agents build what is
 written here; anything not written here is a question, not a license to guess. Decisions are numbered
 (D1…) so code, issues and amendments can cite them.
 
@@ -77,7 +77,7 @@ Not built, and not to be built by default:
 - No broadcast or group messages. One message, one recipient session.
 - No web UI. CLI and MCP only.
 - No Windows. macOS and Linux only.
-- No agents other than Claude Code and Codex (the adapter interface allows adding them).
+- No agents beyond Claude Code, Codex, Gemini CLI and OpenCode (§6.7 says what adding one takes).
 - No cross-user messaging (D10), GitHub-org gating, or contacts — v2.
 - No end-to-end encryption or message signing in v1 (§10.3, R1).
 - No billing or account-management UI on the hosted hub.
@@ -248,6 +248,24 @@ are missing and to run `intercom setup`.
   found, emit `TurnEnded` with that turn's final assistant text (so a `Stop` missed while the daemon was
   down still produces the reply). Running-headless sessions whose child is gone go `dormant` and their
   in-flight message fails with `adapter_error`. Then resend the outbox (§7.10).
+
+### 6.7 Supported agents
+
+Each agent has a profile (`internal/daemon/agents.go`): how its events reach the daemon, how a message is
+handed to a live session, and how a closed session is resumed.
+
+| Agent | Events | Live hand-over | Turn-end hand-over | Closed session | Notes |
+|---|---|---|---|---|---|
+| Claude Code | hooks (§6.4) | `claude-channel` (with `ic-claude`), `tmux` | `stop-hook` | `claude -p --resume` | interrupts via transcript tail |
+| Codex | hooks (§6.4, S3) | `codex-queue`, `tmux` | `stop-hook` | `codex-queue` while its app-server holds the thread, else `codex exec … resume` | hooks need one-time trust |
+| Gemini CLI | hooks in `~/.gemini/settings.json` (`hooksConfig.enabled`): `SessionStart`, `BeforeAgent`→turn start, `AfterAgent`→turn end (`prompt_response` is the text), `SessionEnd` | `tmux` | `stop-hook` (`AfterAgent` block); the continuation fires `BeforeAgent` again, so the hand-over waits for it | `gemini -p … -o json --resume <id>`; spawn `--session-id` | verified against @google/gemini-cli 0.71.1 source and unit tests; not yet run live (needs a Google login) |
+| OpenCode 2.x | the shared background service's event stream (`/api/event`), found via `~/.local/state/opencode/service.json`: `session.execution.started`/`succeeded`/`failed` | `opencode-queue` (`POST /api/session/{id}/prompt`, `delivery: "queue"`) | — | `opencode-queue` while the service runs (closing a TUI doesn't end its session), else `opencode run --session` | final text from `/api/session/{id}/message`; no plugin or setup needed beyond the MCP server |
+| OpenCode 1.18 | same API on the TUI's own server | as above | — | as above | start with `ic-opencode` (`intercom launch opencode`), which sets the port and server password and attaches it |
+
+Adding an agent needs: a way to learn session id, cwd, turn start and turn end with the final text
+(hooks, an event stream, or a transcript); a way to hand over a message (native queue, stop-hook block,
+push, or tmux as a last resort); and, for closed sessions, a headless resume command. Agents with only an
+MCP client can still **send** (the `intercom mcp` tools work anywhere) but can't receive.
 
 ## 7. Messages
 
@@ -760,6 +778,9 @@ and answering with `reply`; ignoring a message id already handled (R6); not send
 
 ## Changelog
 
+- v0.6 (2026-11-29): Gemini CLI and OpenCode support (§6.7): agent profiles, Gemini hook mapping and
+  stop-hook continuation, OpenCode via its server API (2.x background service auto-attach; 1.18 via
+  `ic-opencode`).
 - v0.5 (2026-11-28): matches the implementation. Hook `hook_time` ordering and lazy Codex
   `SessionStart` (§6.4); transcript tail detects interrupts only (§6.4); `/clear` renames the old session
   (§6.4); `stop-hook` preferred at turn end (§7.3); `INTERCOM_AGENT_PID` (§6.5); Codex tool approvals and

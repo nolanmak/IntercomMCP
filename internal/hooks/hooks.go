@@ -25,8 +25,13 @@ func Run(agent, event string, stdin io.Reader, stdout io.Writer) int {
 		Run:       os.Getenv("INTERCOM_RUN"),
 		AgentPID:  procs.AgentPID(agent),
 	}
-	if caller.SessionID == "" && agent == "claude" {
-		caller.SessionID = os.Getenv("CLAUDE_CODE_SESSION_ID")
+	if caller.SessionID == "" {
+		switch agent {
+		case "claude":
+			caller.SessionID = os.Getenv("CLAUDE_CODE_SESSION_ID")
+		case "gemini":
+			caller.SessionID = os.Getenv("GEMINI_SESSION_ID")
+		}
 	}
 	req := sockapi.Request{
 		Op: sockapi.OpSessionEvent, Caller: caller, Agent: agent, Event: event, Payload: payload,

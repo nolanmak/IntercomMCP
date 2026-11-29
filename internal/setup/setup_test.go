@@ -77,3 +77,41 @@ func TestIsIntercomHook(t *testing.T) {
 		t.Error("false positive")
 	}
 }
+
+func TestGeminiAndOpencodeSetup(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	t.Setenv("OPENCODE_CONFIG_DIR", filepath.Join(h, "oc"))
+	_ = os.MkdirAll(filepath.Join(h, ".gemini"), 0o755)
+	_ = os.WriteFile(filepath.Join(h, ".gemini", "settings.json"), []byte(`{"theme":"x","mcpServers":{"other":{"command":"o"}}}`), 0o600)
+	for i := 0; i < 2; i++ {
+		if err := installGemini("/opt/intercom"); err != nil {
+			t.Fatal(err)
+		}
+		if err := installOpencodeLauncher("/opt/intercom"); err != nil {
+			t.Fatal(err)
+		}
+		if err := installOpencodeMCP("/opt/intercom"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, _ := os.ReadFile(filepath.Join(h, ".gemini", "settings.json"))
+	var g map[string]any
+	if err := json.Unmarshal(b, &g); err != nil {
+		t.Fatal(err)
+	}
+	if g["theme"] != "x" || g["mcpServers"].(map[string]any)["other"] == nil || g["hooksConfig"].(map[string]any)["enabled"] != true {
+		t.Fatalf("gemini settings: %s", b)
+	}
+	if strings.Count(string(b), "hook gemini AfterAgent") != 1 {
+		t.Fatal("duplicate gemini hook")
+	}
+	pl, _ := os.ReadFile(filepath.Join(h, ".local", "bin", "ic-opencode"))
+	if !strings.Contains(string(pl), "/opt/intercom launch opencode") {
+		t.Fatalf("launcher: %s", pl)
+	}
+	oc, _ := os.ReadFile(filepath.Join(h, "oc", "opencode.json"))
+	if !strings.Contains(string(oc), `"--agent"`) {
+		t.Fatalf("opencode.json: %s", oc)
+	}
+}

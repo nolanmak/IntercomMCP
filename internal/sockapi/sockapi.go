@@ -35,6 +35,7 @@ const (
 	OpDelivered    = "delivered"
 	OpPing         = "ping"
 	OpReload       = "reload"
+	OpAttach       = "attach" // an agent server to follow (OpenCode)
 )
 
 // Caller identifies who is asking: a session id, an agent pid, or neither
@@ -75,6 +76,9 @@ type Request struct {
 	// set_name/forget/revoke/sessions
 	Name    string `json:"name,omitempty"`
 	Machine string `json:"machine,omitempty"`
+
+	// attach: server URL (password in Text)
+	URL string `json:"url,omitempty"`
 
 	// subscribe
 	Channel bool `json:"channel,omitempty"`
@@ -132,10 +136,11 @@ type Device struct {
 
 // Event is pushed on a subscription connection.
 type Event struct {
-	Op      string `json:"op"` // "deliver"
-	ID      string `json:"id"`
-	Content string `json:"content"`
-	Sender  string `json:"sender"`
+	Op        string `json:"op"` // "deliver"
+	ID        string `json:"id"`
+	Content   string `json:"content"`
+	Sender    string `json:"sender"`
+	SessionID string `json:"session_id,omitempty"` // target session (for agents hosting several)
 }
 
 // ErrNoDaemon means the socket could not be reached.
