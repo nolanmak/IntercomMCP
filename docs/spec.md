@@ -1,6 +1,6 @@
 # IntercomMCP — Specification
 
-Status: **draft v0.2** (2026-11-28). This document is the source of truth. Coding agents build what is
+Status: **draft v0.3** (2026-11-28). This document is the source of truth. Coding agents build what is
 written here; anything not written here is a question, not a license to guess. Decisions are numbered
 (D1…) so code, issues and amendments can cite them.
 
@@ -55,11 +55,11 @@ session on one machine to hand a task to a Claude session on another and get the
 | D9 | **The local daemon has final say.** Every inbound message is checked against the receiving device's policy (§10.2), including the same-user rule, regardless of what the hub decided. | A misconfigured or buggy hub must not be able to reach a session local policy excludes. §10.3 states what this does *not* protect against. |
 | D10 | v1 is **single-user**: messages flow only between devices of one GitHub account. The hub rejects cross-user sends, and each receiving daemon independently rejects any envelope whose `from.user_id` is not its own. | Ship the core safely first. v2 is additive (§13). |
 | D11 | **Delivery is chosen per message, not per session** (§7.3). Push adapters for live sessions: `claude-channel`, `codex-queue`, `tmux`; turn-end adapter: `stop-hook`; dormant/spawn adapters: `claude-resume`, `codex-resume`. | A session's reachability changes over its life (channel subscribed or not, live or dormant); fixing the adapter at registration breaks that. |
-| D12 | **Exactly one in-flight message per session.** A message is handed to a session only when it has no in-flight message and is not busy with a human turn. The in-flight slot is cleared only by a `TurnEnded` event (§7.4) or the turn watchdog. | One gate instead of two (session state *and* a delivery rule) that could disagree. Makes reply attribution sound. |
+| D12 | **Exactly one in-flight message per session.** A message is handed to a live session only when its `in_flight` slot is empty **and** its state is `idle` (the `stop-hook` adapter hands over at the instant the turn ends, §7.3). The slot is set at hand-over and cleared by `TurnEnded` (§7.4) or the watchdog; the state is changed only by real turn events, never by the watchdog. | Two conditions with separate owners: the slot tracks *our* message, the state tracks whether *any* turn is running. Neither can push into a running turn. |
 | D13 | The **sending daemon** is the single home of a message's status and its reply (§8.2). The hub's metadata log is for operator debugging only; no client reads it. | Two homes for one fact drift apart. |
 | D14 | Hub retention: the body is stored until the recipient device acks it (after the recipient's durable commit) or it expires; then deleted. Metadata without body (ids, from, to, status, timestamps) is kept 7 days, purged by alarm. | Minimise what the hub holds while guaranteeing at-least-once delivery. |
 | D15 | Bodies are plain UTF-8 text, max **32 KiB** (bytes, body only, wrapper excluded). Prompts over the limit are rejected (`too_large`); replies over the limit are truncated by the replying daemon with a marker (§7.5). | Delegation prompts fit; losing a finished turn's work to a size error is worse than truncation. |
-| D16 | Wire protocol: versioned JSON frames defined in `protocol/schema.json`. TS types are generated from the schema; Go types are hand-written. Both test suites parse and re-serialise every file in `protocol/fixtures/` (valid and invalid cases) in CI. | Generation keeps TS exact; fixtures make Go drift fail the build. |
+| D16 | Wire protocol: versioned JSON frames defined in `protocol/schema.json`. TS types are generated from the schema; Go types are hand-written. Fixtures in `protocol/fixtures/{valid,invalid,extra-fields}/`: both test suites must parse every valid fixture and re-serialise it to a JSON value **semantically equal** to the input (key order and absent-vs-null for optional fields ignored); reject every invalid fixture; and parse every extra-fields fixture successfully (unknown fields ignored, not round-tripped). Runs in CI. | Generation keeps TS exact; fixtures make Go drift fail the build. |
 | D17 | All local files live in **`~/.intercom/`** (mode 0700) on both macOS and Linux: `config.toml`, `policy.toml`, `token`, `state.db`, `daemon.sock`, `logs/`. The device token is a 0600 file, not a keychain item. | One path avoids `$XDG_RUNTIME_DIR` being unset under SSH/cron. Keychain ACLs prompt again after every binary upgrade and a LaunchAgent can't answer the prompt. |
 | D18 | Delivery is **at-least-once with dedup by message id** at every hop (hub, receiving daemon). | Reconnects and lost acks cause redelivery; dedup turns that into exactly-once processing. |
 
@@ -145,10 +145,13 @@ Not built, and not to be built by default:
 - **Request/response** (one request, one response, then close): `register`, `session_event`, `send`,
   `await`, `status`, `reply`, `peek_inbox`, `set_name`, `whoami`, `sessions`, `forget`, `devices`,
   `revoke`. A long `await` is just a request whose response comes late.
-- **Subscription** (long-lived): opened by each `intercom mcp` process with
-  `{"op":"subscribe","session_id":…,"channel":bool}`. The daemon streams `{"op":"deliver",…}` events
-  on it; the MCP process answers each with `{"op":"delivered","id":…}` once it has emitted the channel
-  notification. Closing the connection unsubscribes.
+- **Subscription** (long-lived): opened by each interactive `intercom mcp` process with
+  `{"op":"subscribe","agent_pid":…,"channel":bool}`. It is keyed by `agent_pid`, so it follows the pid's
+  current live session through `/clear` and in-process resume (§6.3). If two subscriptions exist for one
+  pid (an MCP restart), the newest wins and the older is closed. The daemon streams
+  `{"op":"deliver",…}` events on it; the MCP process answers each with `{"op":"delivered","id":…}` once
+  it has emitted the channel notification. Closing the connection unsubscribes. The MCP process
+  resolves "my session" on every tool call (via the daemon, by pid), never once at startup.
 
 Exact request/response schemas live in `internal/sockapi/types.go` with tests; this section fixes the
 set of operations and the two connection kinds.
@@ -161,8 +164,14 @@ daemon reconciles missed events on restart (§6.6).
 
 Session record: `session_id` (primary key), `agent` (`claude`|`codex`), `name`, `cwd`, `origin`
 (`interactive`|`spawned`), `state`, `agent_pid` (null when dormant), `channel_capable` (bool, from the
-MCP subscription), `tmux` (`{socket, pane}` or null), `codex_thread` (Codex only), `transcript_path`,
-`in_flight` (message id or null), `in_flight_since`, `handling_hops`, `handling_thread`, timestamps.
+MCP subscription), `tmux` (`{socket, pane}` or null), `transcript_path`, `in_flight` (message id or
+null), `in_flight_since`, `in_flight_turn_started` (bool), `handling_hops`, `handling_thread`,
+timestamps. For Codex, `session_id` **is** the thread id used by `codex queue` and `codex exec resume`.
+
+**One live session per agent process.** At most one live session has a given `agent_pid`. When a
+`SessionStart` for a different `session_id` arrives from a pid that already has a live session
+(`/clear`, or `/resume` of another conversation inside the same process), the previous session goes
+`dormant` and the pid — together with its MCP subscription (§6.2) — is rebound to the new session.
 
 States (daemon-local; unrelated to message status in §8.2):
 
@@ -171,8 +180,11 @@ States (daemon-local; unrelated to message status in §8.2):
 | `idle` | Live, not in a turn | registration; `TurnEnded` in a live session | `busy` on turn start |
 | `busy` | Live, in a turn | turn-start event (§6.4) or an adapter handing over a message | `idle` on `TurnEnded`; watchdog (§7.4) |
 | `dormant` | Process gone, resumable | session end or dead pid, when the agent supports resume (always for Claude and Codex) and policy `resume_dormant = true` | `running-headless` on delivery; `idle` if a human resumes it interactively (a `SessionStart` with this `session_id`); `forgotten` |
-| `running-headless` | A daemon-started resume/spawn run is executing | an adapter starting a headless run | `dormant` when the run exits |
-| `forgotten` | Removed; name released | `intercom forget`; 14 days dormant with no activity; session end when `resume_dormant = false` | — (record deleted after 7 days) |
+| `running-headless` | A daemon-started resume/spawn run is executing | an adapter starting a headless run | `dormant` when the run exits; `idle` if a human resumes it interactively meanwhile (a `SessionStart` with this `session_id` from a non-`INTERCOM_RUN` process): the daemon kills the headless run (SIGTERM, then SIGKILL after 10 s) and fails its message with `preempted` |
+| `forgotten` | Removed; name released | `intercom forget`; 14 days dormant with no activity; session end when `resume_dormant = false`; all dormant sessions when policy changes `resume_dormant` to false | — (record deleted after 7 days) |
+
+Hooks for a `session_id` the daemon doesn't know (e.g. the daemon was down at `SessionStart`) register
+it first, then apply the event.
 
 Every transition into `forgotten`, and every transition from a live state to `dormant` while a message
 is in flight, fails that session's in-flight and inbox messages as defined in §7.6.
@@ -187,8 +199,9 @@ is in flight, fails that session's in-flight and inbox messages as defined in §
 | `SessionStart` (`source` = `resume`) | If the `session_id` is known: set live, `idle`, update `agent_pid`. Else register. |
 | `SessionStart` (`source` = `clear`) | A new `session_id` in the same process: register it (inheriting the old session's `name`); the old session goes `dormant`. |
 | `SessionStart` (`source` = `compact`) | No-op except refreshing `transcript_path`. |
-| `UserPromptSubmit` | `busy` (turn start). |
+| `UserPromptSubmit` | Turn start: `busy`. If a message is in flight and `in_flight_turn_started` is false, this is that message's turn (our own hand-over submitted it): set the flag. If the flag is already true and no `TurnEnded` came between, a new turn began without the old one ending: `TurnEnded` with no text for the in-flight message, then treat this as a fresh turn. |
 | `Stop`, `StopFailure` | `TurnEnded` (§7.4) with the hook payload's last assistant message if present. `Stop` may also run the `stop-hook` adapter (§7.3). |
+| *(transcript)* | Interrupts (Esc) may not fire `Stop` (S5 confirms). While a session is `busy`, the daemon tails `transcript_path` every 5 s; an interrupt marker or a completed assistant turn (exact markers per S5) produces `TurnEnded`. |
 | `SessionEnd` | `dormant` or `forgotten` per §6.3. |
 
 **Codex**: equivalent events from Codex's `hooks` feature. Exact event names, payload fields, and
@@ -199,7 +212,8 @@ instead (S3 records the file and the completion marker).
 **Daemon-started runs** (resume and spawn) set `INTERCOM_RUN=<message id>` and
 `INTERCOM_SESSION_ID=<session_id>` in the child environment. Hook invocations that see `INTERCOM_RUN`
 report nothing (the run's process exit is its `TurnEnded`), so headless runs never cause duplicate
-registrations or double replies. The MCP server in such a run uses `INTERCOM_SESSION_ID` directly.
+registrations or double replies. The MCP server in such a run uses `INTERCOM_SESSION_ID` directly and
+does **not** open a subscription (headless runs are never push targets).
 
 ### 6.5 Joining hooks and the MCP process to a session
 
@@ -217,10 +231,11 @@ are missing and to run `intercom setup`.
 ### 6.6 Liveness and restart
 
 - Every 30 s the daemon checks `agent_pid` of live sessions; a dead pid is treated as `SessionEnd`.
-- On daemon start: re-check every live session's pid; for each session with an `in_flight` message,
-  if the pid is alive keep it (the watchdog will clear it if the turn already ended), else apply §7.6.
-  Running-headless sessions whose child is gone go `dormant` and their in-flight message fails with
-  `adapter_error`.
+- On daemon start: re-check every live session's pid (dead → `SessionEnd`). For each live session with
+  an `in_flight` message, scan its transcript for a turn that completed after `in_flight_since`; if
+  found, emit `TurnEnded` with that turn's final assistant text (so a `Stop` missed while the daemon was
+  down still produces the reply). Running-headless sessions whose child is gone go `dormant` and their
+  in-flight message fails with `adapter_error`. Then resend the outbox (§7.10).
 
 ## 7. Messages
 
@@ -271,9 +286,9 @@ time** from the session's current state, in this order:
 | State | Adapter (first available) | Available when | Hand-over |
 |---|---|---|---|
 | `idle` | `claude-channel` | Claude session has an MCP subscription with `channel: true` | `deliver` event to the subscribed MCP process, which emits the channel notification carrying the wrapped message (§7.8); hand-over = the MCP's `delivered` ack |
-| `idle` | `codex-queue` | Codex session with known `codex_thread` reachable via `codex queue` (S2) | `codex queue --thread <codex_thread> --message <wrapped>`; exit 0 = hand-over |
+| `idle` | `codex-queue` | Codex session reachable via `codex queue` (S2) | `codex queue --thread <session_id> --message <wrapped>`; exit 0 = hand-over |
 | `idle` | `tmux` | `tmux` recorded, pane exists, pane's process tree contains `agent_pid` | `tmux -S <socket> load-buffer -` (wrapped text on stdin) then `paste-buffer -p -t <pane>` (bracketed paste, so newlines don't submit) then `send-keys -t <pane> Enter` |
-| `busy` (Claude) | `stop-hook` | always, for live Claude sessions | when that turn's `Stop` hook runs and the inbox is non-empty, the hook prints `{"decision":"block","reason":<wrapped message>}`; the session continues with it as its next input. Hand-over = hook printed it. |
+| `busy` (Claude) | `stop-hook` | always, for live Claude sessions | when that turn's `Stop` hook runs and the inbox is non-empty, the hook prints `{"decision":"block","reason":<wrapped message>}`; the session continues with it as its next input. Two-phase: the daemon *reserves* the message (10 s lease) and returns it to the hook; the hook writes it to stdout, flushes, then sends `{"op":"printed","id":…}`; only that confirmation commits the hand-over. A lease that expires unconfirmed returns the message to the inbox. (If the confirmation alone is lost, the message may be delivered twice; accepted, R6.) |
 | `dormant` | `claude-resume` / `codex-resume` | policy `resume_dormant = true` and fewer than `max_headless` runs active | start headless run (§7.9); hand-over = process started |
 | spawn request | `claude-resume` / `codex-resume` in spawn mode | §7.9 | same |
 
@@ -294,16 +309,16 @@ time** from the session's current state, in this order:
 
 ### 7.4 Turn end and the watchdog
 
-`TurnEnded(session_id, text?)` has exactly three producers: the `Stop`/`StopFailure` hooks (Codex
-equivalent per S3), the exit of a daemon-started headless run (text = the run's result, §7.9), and the
-watchdog. It clears `in_flight`, sets state `idle` (or `dormant` after a headless run), and runs reply
-capture (§7.5) for the in-flight message.
+`TurnEnded(session_id, text?)` producers: the `Stop`/`StopFailure` hooks (Codex equivalent per S3),
+the transcript tail (§6.4), a second turn start without a turn end (§6.4), restart reconciliation
+(§6.6), and the exit of a daemon-started headless run (text = the run's result, §7.9). It clears
+`in_flight` and `in_flight_turn_started`, sets state `idle` (or `dormant` after a headless run), and
+runs reply capture (§7.5) for the in-flight message.
 
-Watchdog: if a session has had an in-flight message for longer than `turn_timeout` (policy, default 30
-min) and its transcript file hasn't been written for 5 min, the daemon emits `TurnEnded` with no text
-and fails the message with `turn_timeout`. Also, a `UserPromptSubmit` (a human started a new turn) while
-a message is in flight and the previous turn's `Stop` was never seen counts as `TurnEnded` with no text
-for the in-flight message.
+**Watchdog** (live sessions only; `running-headless` is covered by `headless_timeout`): if a message
+has been in flight longer than `turn_timeout` (policy, default 30 min), the daemon fails it with
+`turn_timeout` and clears the slot. It does **not** change the session's state: if the turn is in fact
+still running, the session stays `busy` and nothing new is pushed until a real turn end is seen.
 
 ### 7.5 Replies
 
@@ -321,12 +336,25 @@ for the in-flight message.
 - **Routing.** A reply envelope has `kind: "reply"`, `in_reply_to` = the prompt id,
   `to` = the prompt's `from` including `session_id`, `thread` = the prompt's thread, `hops` = the
   prompt's hops, `want_reply: false`. Replies are not subject to the hop limit.
+- **Routing through the hub.** Replies are routed to the *device* only (`to.machine`); the hub skips
+  session resolution for `kind: reply` (§9.3). The sending daemon matches a reply by `in_reply_to`, so
+  replies to the `cli` pseudo-session, to renamed sessions and to forgotten sessions all arrive.
 - **On arrival at the sending daemon** the reply is stored against the prompt id and the prompt's
-  status becomes `replied` (D13). From then on `await`/`status` return it. If the original sender was a
-  session that is not currently blocked in `send`/`await` for that id, the daemon also delivers the
-  reply into that session as a message (via §7.3) after a 120 s grace period, unless an `await`
-  collected it first. Replies to the `cli` pseudo-session are never delivered; they are read with
-  `intercom status <id>`. A reply whose target session has been forgotten is kept in the log only.
+  status becomes `replied` (D13), also if it was `expired` (the one allowed backward move, §8.2). From
+  then on `await`/`status` return it, every time they are asked.
+- **Delivery of a reply into the original sender session** (so an agent that didn't wait still hears
+  back):
+
+  | Sender session | What happens |
+  |---|---|
+  | blocked in `send`/`await` for this id | returned as the tool result; not delivered |
+  | live, not blocked | delivered via §7.3 after a 120 s grace period unless an `await` collected it first |
+  | dormant | not delivered (a reply never triggers a headless resume); kept for `await`/`status` |
+  | forgotten, or the `cli` pseudo-session | not delivered; kept for `status` |
+
+  Replies count toward no rate limit, are not hop-checked, and pass the same local policy checks as
+  prompts (§10.2); a reply rejected by policy is kept for `status` and nothing is reported back to the
+  replier.
 
 ### 7.6 Failure when a session goes away
 
@@ -341,9 +369,11 @@ session is `forgotten`, and otherwise stay queued (a dormant session can still b
 - `hops`: a prompt sent while handling a message gets `handling_hops + 1`; otherwise 0. A prompt with
   `hops > 8` fails at the sending daemon with `hop_limit`. A delivered reply sets the recipient's
   `handling_hops` to the reply's hops.
-- **Direct cycle rule:** a session handling message M may not `send` a prompt to M's sender with
-  `wait`; it gets error `use_reply` (M's sender is blocked waiting on it). Longer cycles are bounded by
-  the hop limit and timeouts.
+- **Wait-cycle rule** (enforced by the receiving daemon, which knows its own sessions' waits): a
+  session is *waiting in thread T* while it has a non-terminal prompt in thread T that it sent with
+  `wait: true`. A prompt in thread T that arrives for a session waiting in T fails immediately with
+  `would_deadlock`. This catches A→B→A and A→B→C→A alike, across devices. (To answer the session you
+  are handling, use `reply`.)
 - Rate limits (sliding 10-minute windows, counting prompts only): sender session 30 (sending daemon),
   receiver session 60 (receiving daemon), user 600 (hub, cross-device only). Failure `rate_limited`
   with `detail` = `sender` | `receiver` | `user`.
@@ -368,21 +398,42 @@ Reply with the intercom `reply` tool, or end your turn and your final message is
 - **Claude:** `claude -p --resume <session_id> --output-format json --permission-mode <mode>
   "<wrapped>"`; spawn uses `--session-id <new uuid>` instead of `--resume`. Reply text = the JSON
   `result` field; `is_error: true` or non-zero exit → `TurnEnded` with no text (→ failure per §7.5).
-- **Codex:** `codex exec resume <codex_thread> …` / `codex exec …` for spawn; exact flags, how the
-  final message is read (e.g. an output-last-message file), and how the new thread id is learned are
-  spike **S2** results.
+- **Codex:** `codex exec resume <session_id> …` / `codex exec …` for spawn; exact flags, how the
+  final message is read (e.g. an output-last-message file), how the new thread id is learned, and the
+  mapping of `headless_permission_mode` to Codex sandbox/approval flags are spike **S2** results. A
+  spawned Codex session is registered under a provisional id `pending-<ulid>` and re-keyed to the
+  thread id once known.
+- `headless_permission_mode` values are an explicit per-agent mapping table (filled from S2/S5); an
+  unknown value refuses the run (`rejected_by_policy`), never falls back to a permissive mode.
 - Run in the session's `cwd` with env per §6.4. Policy: `headless_permission_mode` (default
   `default`: actions needing approval are denied and the agent reports that), `headless_timeout`
   (default 30 min, then the process is killed → `turn_timeout`), `max_headless` (default 2 concurrent
   per device; extra deliveries wait).
-- **Spawn:** `send` with `spawn: {agent, cwd}` and `to` = `machine/` (the session part is ignored).
+- **Spawn:** `send` with `spawn: {agent, cwd}` and `to` = a **device address** (`machine` or
+  `login/machine`; for spawn only, `to` names a device, not a session; empty `to` = this device). The
+  hub skips session resolution when `spawn` is set (§9.3). If `max_headless` runs are active, the spawn
+  waits in a per-device spawn queue (FIFO, same TTL rules).
   The target daemon resolves `cwd` with `realpath`; it must be inside a `realpath` of an entry in
   policy `spawn_roots` (default empty = spawning disabled), else `rejected_by_policy`. A cwd that
   doesn't exist → `spawn_failed`. The new session is registered (`origin: spawned`, name per §5) before
   the run starts, and its address is returned to the sender in the status (§8.2). After the run it is
   `dormant` like any other.
-- Resume is only used for `dormant` sessions, so a headless run never runs concurrently with a live
-  interactive copy of the same session. (S5 verifies that resume keeps the `session_id`.)
+- Resume is only started for `dormant` sessions. If a human resumes the session interactively while a
+  headless run is going, the headless run is killed (§6.3 `running-headless`), so the two never keep
+  running together. (S5 verifies that resume keeps the `session_id`.)
+
+### 7.10 Outbox (sending daemon)
+
+Every prompt and reply a daemon sends to the hub is first committed to its outbox. Status `sent` =
+written to the socket. Unacked outbox entries are resent, in order, after every reconnect and on
+daemon start. The hub answers a duplicate `id` with the same `ack` again (§9.3), so resending is always
+safe. An outbox entry not acked by `created_at + ttl_s` is marked `expired`. Local routing writes
+straight to the target session's inbox in the same transaction and needs no outbox.
+
+### 7.11 Daemon retention
+
+Seen message ids (for dedup), the message log, stored replies and status: kept 14 days (above the
+7-day maximum TTL), then purged daily.
 
 ## 8. Interfaces
 
@@ -391,8 +442,11 @@ Reply with the intercom `reply` tool, or end your turn and your final message is
 | Tool | Args | Returns |
 |---|---|---|
 | `list_sessions` | `machine?` | visible sessions: address, agent, state, available adapters, cwd, last activity, `device_online` |
-| `send` | `to`, `prompt`, `want_reply?` (default true), `wait?` (default true), `wait_s?` (default 50, clamped 1–600), `spawn?` | `{id, status, done, reply?, failure?}` |
-| `await` | `id`, `wait_s?` (default 50, clamped 1–600) | same shape |
+| `send` | `to`, `prompt`, `want_reply?` (default true), `wait?` (default true), `wait_s?`, `spawn?` | `{id, status, done, reply?, failure?, spawned_address?}` |
+| `await` | `id`, `wait_s?` | same shape |
+
+`wait_s` default 50, clamped to `[1, max_wait_s]` where `max_wait_s` is per agent and set from the
+MCP tool-call timeouts measured in S1/S2 (minus 10 s margin); until measured, 50.
 | `reply` | `text`, `message_id?` | `{ok}` |
 | `peek_inbox` | — | messages waiting for this session (read-only; does not deliver) |
 | `set_name` | `name` | `{address}` |
@@ -410,17 +464,23 @@ created → sent → stored_at_hub → at_device → delivered → replied
 any non-terminal → failed(reason) | expired
 ```
 
-Status events from the hub (`stored_at_hub`) and the receiving daemon (`at_device`, `delivered`,
-`failed`) move the status forward only (late or duplicate events are ignored). Local routing goes
-`created → at_device → …`. Terminal: `replied`, `delivered` (when `want_reply: false`), `failed`,
-`expired`. Expiry is decided by whichever side holds the message at `expires_at` (hub, receiving daemon)
-and reported back; the sending daemon also marks a non-terminal message `expired` at
-`expires_at + 5 min` if it heard nothing.
+Exactly one producer per status: `sent` — sending daemon (written to socket); `stored_at_hub` — the
+hub's `ack` frame; `at_device` — the hub's `status` frame, sent when the target device acks;
+`delivered` and `failed` (receiver-side reasons) — the receiving daemon's `status` frame; `failed`
+(hub-side reasons) and `expired` while stored — the hub; `replied` — arrival of the reply (§7.5).
+Statuses move forward only; late or duplicate events are ignored, except that a reply moves `expired`
+to `replied`. Local routing goes `created → at_device → …`. Terminal: `replied`, `delivered` (when
+`want_reply: false`), `failed`, `expired`.
+
+**Expiry** applies only to messages not yet delivered: the hub expires stored ones at `expires_at`;
+the receiving daemon expires inbox ones at `expires_at`; the sending daemon expires outbox entries
+(§7.10) and, as a backstop, any message still before `delivered` at `created_at + ttl_s + 5 min`.
+A delivered message ends by reply, `TurnEnded` failure, or the watchdog, never by TTL.
 
 Failure reasons (closed list): `no_such_session`, `ambiguous_session`, `session_gone`,
-`rejected_by_policy`, `rejected_cross_user`, `rate_limited`, `too_large`, `hop_limit`, `use_reply`
-(returned as a tool error, not a status), `adapter_error`, `spawn_failed`, `turn_timeout`,
-`turn_ended_without_reply`, `device_revoked`, `expired`.
+`rejected_by_policy`, `rejected_cross_user`, `rate_limited`, `too_large`, `hop_limit`,
+`would_deadlock`, `adapter_error`, `spawn_failed`, `preempted`, `turn_timeout`,
+`turn_ended_without_reply`, `device_revoked`.
 
 ### 8.3 CLI
 
@@ -431,6 +491,9 @@ hook <agent> <event>`
 
 - The CLI sends as the device's **`cli` pseudo-session** (address `machine/cli`, never deliverable,
   name reserved). Run inside an agent session (hooks resolve, §6.5), it sends as that session instead.
+- Without `--wait`, `send` prints the message id once it is `sent` (or `at_device` locally) and exits
+  0; with `--wait` it waits for a terminal status. (The CLI defaults to not waiting because it is
+  usually used from scripts; the MCP tool defaults to waiting because agents usually want the answer.)
 - `--timeout` is a Go duration (default `30m`). On timeout: prints the id, exit code 3; the message
   continues. Exit 0 = replied/delivered, 1 = failed/expired (reason on stderr), 2 = usage error.
 - `inbox` shows waiting messages for a session (default: the current one) without delivering them.
@@ -452,28 +515,39 @@ hook <agent> <event>`
 All frames: `{"t": <type>, …}`. Types: `hello` (daemon → hub: protocol version, client version,
 device_id), `welcome` (hub → daemon: user_id, login, machine) or `error` then close; `sessions_sync`
 (daemon → hub: full snapshot of this device's non-forgotten sessions on connect, then deltas
-`{upsert|remove}`); `sessions_view` (hub → daemon on request: all of the user's sessions with
-`device_online`); `envelope` (either direction); `ack` (`{id}`; receiver → hub after durable commit;
-hub → sender meaning "stored"); `status` (`{id, status, failure?, spawned_address?}`, either
-direction, routed to the sender's device); `error` (`{code, message, id?}`); `revoked` (hub → daemon,
-then close). Keepalive: the daemon sends `ping` every 30 s, answered by the hub's WebSocket
-auto-response without waking the DO; a device is offline after 90 s without a ping or on close.
+`{upsert|remove}`); `sessions_query` (daemon → hub) answered by `sessions_view` (all of the user's
+sessions with `device_online`); `envelope` (either direction); `ack` (`{id}`; receiver → hub after
+durable commit; hub → sender meaning "stored", repeated for duplicates); `status`
+(`{id, status, failure?, spawned_address?}`, either direction, routed to the sender's device);
+`error` (`{code, message, id?}`); `revoked` (hub → daemon, then close).
+
+Keepalive: the daemon sends `ping` every 30 s, answered by the hub's WebSocket auto-response without
+waking the DO. Presence is computed when needed from each socket's last auto-response timestamp: a
+device is online if its socket is open and pinged within 90 s. When the hub is unreachable,
+`list_sessions` returns this device's sessions plus `hub_unreachable: true`.
+
+A `hello` with a client version below `min_client_version` gets `error {code: "outdated"}`; the daemon
+stops reconnecting, marks itself `outdated` (shown by `doctor`), and keeps routing locally.
 
 ### 9.3 Routing in `UserHub`
 
 On `envelope` from a device:
-1. Dedup by `id` (seen ids kept 7 days with the metadata).
+1. Dedup by `id` (seen ids kept 7 days with the metadata); a duplicate is re-acked and otherwise ignored.
 2. Overwrite `from.*` (§7.1); resolve `to.login` via `Directory`; if it is a different user →
    `status failed rejected_cross_user` to the sender (the v1 check is the function
    `authorizeRecipient()`; v2 replaces its body).
-3. Resolve `to.machine` to a device; unknown → `no_such_session`. Resolve `to.session` against that
-   device's last `sessions_sync`; unknown → `no_such_session`. If the target device is offline, the
-   last synced list is used.
+3. Resolve `to.machine` to a device; unknown → `no_such_session`. For `kind: prompt` without `spawn`,
+   resolve the session against that device's last `sessions_sync` (by `to.session_id` if set, else
+   name or `@ref`); unknown → `no_such_session`. If the target device is offline, the last synced
+   list is used. Replies (`kind: reply`) and spawn requests skip session resolution; the device
+   resolves them.
 4. Enforce the per-user rate limit and size limit.
 5. Set `expires_at` = now + `ttl_s`; store in SQLite; `ack` the sender; set an alarm for the earliest
    expiry; forward to the target device if online.
 6. On the target's `ack`: delete the body, keep metadata, send `status at_device` to the sender.
-7. On reconnect of a device, forward all its stored messages in order.
+7. `status` frames addressed to an offline device are stored (with the metadata) and replayed on its
+   reconnect, like envelopes. On reconnect of a device, forward its stored status frames and envelopes
+   in the order they were stored.
 8. Alarm: expire stored messages past `expires_at` (`status expired` to sender), purge metadata older
    than 7 days.
 All presence and rate counters live in SQLite or WebSocket attachments, since in-memory state is lost
@@ -510,7 +584,9 @@ names = []                        # name globs; secondary, since names can chang
 ```
 
 - Checked by the receiving daemon **when a message is accepted** (before ack) and **again at
-  delivery**. Checks: `from.user_id` equals this device's `user_id` (D10); `receive`; `deny.cwd`
+  delivery**. Checks: for envelopes that arrived over the transport, `from.user_id` equals this
+  device's `user_id` (D10; locally routed envelopes never left the device and skip this check, which
+  also covers messages created before first sign-in with `user_id: 0`); `receive`; `deny.cwd`
   against the session's `realpath(cwd)`; `deny.names`; for spawn, `spawn_roots`.
 - The file is re-read when its mtime changes (checked at each use). Missing file = the defaults above.
   A file that fails to parse = `receive = false` (fail closed), logged, and reported by `doctor`.
@@ -538,7 +614,9 @@ default hub URL. v2 device signing (§13) removes it.
   verifies the hash. Tokens don't expire; revocation is the control.
 - **Allowlist** (hub env `ALLOWED_GITHUB_IDS`, comma-separated numeric ids; empty = open sign-up) is
   checked at exchange **and on every `/v1/connect`**, so removing an id cuts off all its devices at
-  their next connection; removing it also closes current sockets on the next alarm tick (≤ 60 s).
+  their next connection. Changing the variable redeploys the Worker, which drops current sockets, so in
+  practice the cut-off is immediate.
+- Re-login with a `device_id` the hub no longer knows (e.g. after revoke) creates a new device.
 
 ### 10.5 Data held by the hub
 
@@ -554,6 +632,7 @@ metadata for 7 days. The README says so and recommends self-hosting for sensitiv
 | R3 | Hub sees plaintext bodies (§10.5) | Delete on ack; TTL; metadata-only log | End-to-end encryption (post-v2) |
 | R4 | Claude channels, `codex queue`, Codex hooks are new and may change | Adapter selection per message; `tmux` and `stop-hook` fallbacks; `doctor` checks agent versions | — |
 | R5 | `tmux` hand-over types into a pane; if the agent shows a modal (e.g. a permission prompt) while `idle`, the paste lands in it | `tmux` is last among push adapters; only used when hooks report `idle` | — |
+| R6 | `stop-hook` may deliver a message twice if the hook printed it but its confirmation was lost | 10 s lease; the wrapper carries the message id, and the skill tells agents to ignore an id they have already handled | — |
 
 ## 12. Install and setup
 
@@ -587,11 +666,13 @@ metadata for 7 days. The README says so and recommends self-hosting for sensitiv
 ## 13. v2 (designed-for, not built)
 
 Cross-user messaging (friends, the Ship Systems org), contacts, shared sessions, the `trust` label for
-outside senders, an approval gate, and device signing. v1 already has, so v2 adds without breaking v1
+outside senders, an approval gate, and device signing. v1 keeps these seams so v2 doesn't break v1
 fields: user ids in addresses and envelopes; the envelope `v` field; the reserved `trust` attribute;
-recipient authorisation isolated in `authorizeRecipient()`; a sectioned policy file. v2 will add new
-fields (device public keys at registration, an optional envelope signature, an approval status) and
-tables; it gets its own spec amendment before any of it is built.
+recipient authorisation isolated in `authorizeRecipient()`; delivery into a user's devices isolated in
+`deliverToUser(userId, envelope)`, which v1 only calls for the sender's own `UserHub`; a sectioned
+policy file. v2 is still real work, not a config flip: DO-to-DO forwarding between users' `UserHub`s,
+new fields (device public keys, an optional envelope signature, an approval status) and tables. It gets
+its own spec amendment before any of it is built.
 
 ## 14. Build order
 
@@ -610,8 +691,11 @@ named are updated before Stage 1.
   → §6.4, §7.4, §7.5, §12 step 3.
 - **S4** Session-id discovery in hook and MCP child processes for both agents (env vs process tree),
   for native, npm and Homebrew installs. → §6.5.
-- **S5** Claude resume: `claude -p --resume` keeps the `session_id`; hooks fire in `-p` runs (and
-  `INTERCOM_RUN` suppression works); `/clear` and `StopFailure` payloads. → §6.4, §7.9.
+- **S5** Claude resume and turn ends: `claude -p --resume` keeps the `session_id`; hooks fire in `-p`
+  runs (and `INTERCOM_RUN` suppression works); `/clear` and `StopFailure` payloads; whether `Stop` fires
+  on Esc interrupt, and the transcript markers for an interrupt and a completed turn; the
+  `headless_permission_mode` mapping for Claude. → §6.4, §7.4, §7.9.
+- S1 and S2 also measure each agent's MCP tool-call timeout (→ `max_wait_s`, §8.1).
 - Exit: all five written up. If S1 fails, Claude idle push is dropped (Claude uses `stop-hook`/`tmux`)
   and D11/§7.3/§12 are amended. If S2 fails, same for Codex with `tmux`. If S3 finds neither hooks nor a
   transcript marker, Codex replies are explicit-only and §7.5 is amended.
@@ -638,8 +722,9 @@ R1/R3 disclosure), `docs/self-host.md`.
   in, the release binary + `intercom setup` + `test/e2e/local.sh` pass with no manual config edits.
 
 The skill must cover: discovering sessions with `list_sessions` before sending; explicit `reply`
-over auto-reply (R2); `wait`/`await` loops and that `done: false` is not failure; `use_reply`; not
-sending secrets; the 32 KiB limit.
+over auto-reply (R2); `wait`/`await` loops and that `done: false` is not failure; `would_deadlock`
+and answering with `reply`; ignoring a message id already handled (R6); not sending secrets; the
+32 KiB limit.
 
 ## 15. Open threads
 
@@ -657,6 +742,13 @@ sending secrets; the 32 KiB limit.
 
 ## Changelog
 
+- v0.3 (2026-11-28): resolved second fresh-eyes audit. Turn-start flag so our own hand-over doesn't
+  end itself; transcript tail for interrupts; watchdog no longer changes session state; replies and
+  spawns skip hub session resolution; sender outbox + hub re-ack (§7.10); hub stores status frames for
+  offline devices; two-phase `stop-hook`; subscriptions keyed by pid, one live session per pid;
+  headless run preempted by interactive resume; thread-based `would_deadlock` replaces `use_reply`;
+  reply-delivery table; one producer per status; expiry only before delivery; daemon retention;
+  presence from auto-response timestamps; `sessions_query`; `outdated` handling; D16 pass condition.
 - v0.2 (2026-11-28): resolved first audit (fresh-eyes + 85-seam check). Session lifecycle with
   dormant/running-headless; per-message adapter selection (D11) and single in-flight gate (D12);
   `stop-hook` adapter; pull delivery removed (`peek_inbox`); reply storage and routing by session id;
