@@ -24,6 +24,14 @@ func AgentPID(agent string) int {
 	for i := 0; i < 8 && pid > 1; i++ {
 		ppid, args := info(pid)
 		if isAgent(args, agent) {
+			// Codex runs hooks in its app-server, which can outlive the TUI.
+			// Track the TUI when it is the app-server's parent; otherwise the
+			// session really is hosted by the shared app-server.
+			if strings.Contains(args, " app-server") {
+				if _, pargs := info(ppid); ppid > 1 && isAgent(pargs, agent) {
+					return ppid
+				}
+			}
 			return pid
 		}
 		pid = ppid
