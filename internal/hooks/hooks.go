@@ -1,0 +1,47 @@
+// Package hooks implements `intercom hook <agent> <event>` (spec §6.4). A hook
+// never fails the agent: it always exits 0, prints nothing except a Stop block
+// decision, and gives up after 2 s if the daemon is unreachable.
+package hooks
+
+import (
+	"encoding/json"
+	"io"
+	"os"
+	"time"
+
+	"github.com/nolanmak/IntercomMCP/internal/procs"
+	"github.com/nolanmak/IntercomMCP/internal/sockapi"
+)
+
+// Run handles one hook invocation and returns the process exit code (always 0).
+func Run(agent, event string, stdin io.Reader, stdout io.Writer) int {
+	payload, _ := io.ReadAll(io.LimitReader(stdin, 4<<20))
+	if !json.Valid(payload) {
+		payload = []byte("{}")
+	}
+	caller := sockapi.Caller{
+		SessionID: os.Getenv("INTERCOM_SESSION_ID"),
+		Run:       os.Getenv("INTERCOM_RUN"),
+		AgentPID:  procs.AgentPID(agent),
+	}
+	if caller.SessionID == "" && agent == "claude" {
+		caller.SessionID = os.Getenv("CLAUDE_CODE_SESSION_ID")
+	}
+	req := sockapi.Request{
+		Op: sockapi.OpSessionEvent, Caller: caller, Agent: agent, Event: event, Payload: payload,
+		Tmux: os.Getenv("TMUX"), TmuxPan: os.Getenv("TMUX_PANE"), AgentHome: os.Getenv("CODEX_HOME"),
+	}
+	resp, err := sockapi.Call(req, 2*time.Second)
+	if err != nil || resp == nil || resp.Block == "" {
+		return 0
+	}
+	out, _ := json.Marshal(map[string]string{"decision": "block", "reason": resp.Block})
+	if _, err := stdout.Write(append(out, '\n')); err != nil {
+		return 0
+	}
+	if f, ok := stdout.(*os.File); ok {
+		_ = f.Sync()
+	}
+	_, _ = sockapi.Call(sockapi.Request{Op: sockapi.OpPrinted, ID: resp.BlockID}, 2*time.Second)
+	return 0
+}
