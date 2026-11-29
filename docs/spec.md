@@ -1,6 +1,6 @@
 # IntercomMCP — Specification
 
-Status: **draft v0.4** (2026-11-28). This document is the source of truth. Coding agents build what is
+Status: **v0.5** (implemented) (2026-11-28). This document is the source of truth. Coding agents build what is
 written here; anything not written here is a question, not a license to guess. Decisions are numbered
 (D1…) so code, issues and amendments can cite them.
 
@@ -197,11 +197,13 @@ is in flight, fails that session's in-flight and inbox messages as defined in §
 |---|---|
 | `SessionStart` (`source` = `startup`) | Register new session, `idle`. |
 | `SessionStart` (`source` = `resume`) | If the `session_id` is known: set live, `idle`, update `agent_pid`. Else register. |
-| `SessionStart` (`source` = `clear`) | A new `session_id` in the same process: register it (inheriting the old session's `name`); the old session goes `dormant`. |
+| `SessionStart` (`source` = `clear`) | A new `session_id` in the same process: register it under the old session's `name`; the old session goes `dormant` and is renamed `<name>-<first 8 hex of its id>` (names stay unique per device). |
 | `SessionStart` (`source` = `compact`) | No-op except refreshing `transcript_path`. |
 | `UserPromptSubmit` | Turn start: `busy`. If a message is in flight and `in_flight_turn_started` is false, this is that message's turn (our own hand-over submitted it): set the flag. If the flag is already true and no `TurnEnded` came between, a new turn began without the old one ending: `TurnEnded` with no text for the in-flight message, then treat this as a fresh turn. |
 | `Stop`, `StopFailure` | `TurnEnded` (§7.4) with the hook payload's last assistant message if present. `Stop` may also run the `stop-hook` adapter (§7.3). |
-| *(transcript)* | Interrupts (Esc) may not fire `Stop` (S5 confirms). While a session is `busy`, the daemon tails `transcript_path` every 5 s; an interrupt marker or a completed assistant turn (exact markers per S5) produces `TurnEnded`. |
+| *(transcript)* | Esc interrupts fire no `Stop` (S5). While a Claude session is `busy`, the daemon tails `transcript_path` every 5 s and an interrupt marker newer than the turn start produces `TurnEnded` with no text. The tail does **not** treat `turn_duration` as a turn end: that entry is written after the `Stop` hook, so it would end the next turn a `stop-hook` delivery just started. |
+
+**Event ordering.** Each hook is a separate process, and on a loaded machine they can reach the daemon out of order. Every hook sends `hook_time` (when its process started). A turn start older than the last applied turn end is ignored; a turn end older than the last turn start changes no state (its text is still used for a message handed over before it). Codex fires `SessionStart` only with the first prompt after launch, so a resumed Codex TUI stays `dormant` until then.
 | `SessionEnd` | `dormant` or `forgotten` per §6.3. |
 
 **Codex** (S3): the same table applies, with Codex's events of the same names configured as
@@ -230,7 +232,7 @@ Both hooks and `intercom mcp` must resolve to the same `session_id`.
 
 1. If `INTERCOM_SESSION_ID` is set, use it.
 2. Else, if `CLAUDE_CODE_SESSION_ID` is set (Claude exports it to hooks and MCP children, S4), use it.
-3. Else (Codex exports no session id), walk up the process tree to the nearest ancestor whose
+3. Else, `INTERCOM_AGENT_PID` if set (wrappers and tests), else (Codex exports no session id) walk up the process tree to the nearest ancestor whose
    executable basename is `claude` or `codex` (also matching `node …/claude`/`codex` script paths
    for npm installs) and look up the live session by `agent_pid`.
 
@@ -304,8 +306,8 @@ time** from the session's current state, in this order:
 
 - **`stop-hook` ordering.** The `Stop` hook makes one socket call; the daemon first processes
   `TurnEnded` for the current in-flight message (clearing it and capturing its reply, §7.4–7.5), then,
-  if the inbox has a deliverable message and no other adapter is preferred for an idle session, hands
-  it over through the hook's response. So D12 holds: the slot is empty at the instant of hand-over.
+  if the inbox has a deliverable message, hands it over through the hook's response. At a turn end
+  `stop-hook` is preferred over the push adapters: it is immediate and needs no extra process. So D12 holds: the slot is empty at the instant of hand-over.
   The hook still blocks when Claude's `stop_hook_active` is true; the loop is bounded by the inbox.
 - On hand-over the daemon sets `in_flight`, `in_flight_since`, `handling_hops`, `handling_thread`, sets
   state `busy` (or `running-headless`) **in the same transaction**, and marks the message `delivered`.
@@ -653,15 +655,17 @@ metadata for 7 days. The README says so and recommends self-hosting for sensitiv
   transport,cli}`, `hub/` (Worker, `wrangler.toml`), `protocol/` (schema + fixtures), `skill/SKILL.md`
   (embedded into the binary with `go:embed`), `docs/`, `spikes/`, `test/e2e/`. Module path
   `github.com/nolanmak/IntercomMCP`.
-- **Distribution:** goreleaser → GitHub Releases (darwin/linux × amd64/arm64) and a Homebrew tap
-  `nolanmak/tap/intercom`; `go install github.com/nolanmak/IntercomMCP/cmd/intercom@latest`. The default
+- **Distribution:** goreleaser → GitHub Releases (darwin/linux × amd64/arm64) and a Homebrew cask in
+  `nolanmak/homebrew-tap` (opened as a PR; skipped until the `HOMEBREW_TAP_GITHUB_TOKEN` secret exists); `go install github.com/nolanmak/IntercomMCP/cmd/intercom@latest`. The default
   hub URL is a source constant (so `go install` builds get it too).
 - **`intercom setup`** (idempotent; prints each change; `--dry-run`):
   1. `login` if not signed in (skippable with `--local` for single-device use).
   2. Install and start the daemon service (§6.1).
   3. Claude: add the hooks of §6.4 to `~/.claude/settings.json` and register `intercom mcp` as a
      user-scope MCP server (`claude mcp add --scope user`). Codex: hooks and `[mcp_servers.intercom]` in
-     `~/.codex/config.toml` (with `tool_timeout_sec = 660`), then tells the user to start Codex once
+     `~/.codex/config.toml` inside a marked managed block (with `tool_timeout_sec = 660` and
+     `[mcp_servers.intercom.tools.<tool>] approval_mode = "approve"` for each tool, so Codex doesn't ask
+     before every call), then tells the user to start Codex once
      and choose "Trust all" for the new hooks (S3). intercom's hook entries are recognised by the command
      prefix `intercom hook`; other hooks are preserved.
   4. Install the launcher `~/.local/bin/ic-claude`, which runs
@@ -756,6 +760,10 @@ and answering with `reply`; ignoring a message id already handled (R6); not send
 
 ## Changelog
 
+- v0.5 (2026-11-28): matches the implementation. Hook `hook_time` ordering and lazy Codex
+  `SessionStart` (§6.4); transcript tail detects interrupts only (§6.4); `/clear` renames the old session
+  (§6.4); `stop-hook` preferred at turn end (§7.3); `INTERCOM_AGENT_PID` (§6.5); Codex tool approvals and
+  cask distribution (§12).
 - v0.4 (2026-11-28): Stage 0 spike results (docs/spikes.md). Codex hooks and transcript markers
   (§6.4); session join via `CLAUDE_CODE_SESSION_ID` / pid walk (§6.5); `codex-queue` needs no launcher,
   tmux Enter delay (§7.3); Codex headless flags and permission-mode mapping (§7.9); `max_wait_s` 600
