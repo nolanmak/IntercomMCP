@@ -1,6 +1,6 @@
 # IntercomMCP
 
-Let Claude Code and Codex sessions send prompts to each other — across terminals and machines — and wait for the answer.
+Let Claude Code, Codex, Gemini CLI and OpenCode sessions send prompts to each other — across terminals and machines — and wait for the answer.
 
 ```sh
 intercom send legion/api "rebase onto main, run the tests, tell me what failed" --wait
@@ -42,6 +42,16 @@ Two one-time steps it can't do for you:
 
 - **Claude:** start sessions with `ic-claude` (installed by setup) instead of `claude` so messages reach a session even while it's idle. It runs Claude with intercom's development channel; confirm the warning once. Plain `claude` sessions still receive messages, at the end of their next turn.
 - **Codex:** start Codex once and choose **Trust all** at "Hooks need review".
+- **Gemini CLI:** nothing extra; `setup` adds hooks and the MCP server to `~/.gemini/settings.json`. Idle Gemini sessions receive at the end of their next turn (or immediately inside tmux).
+- **OpenCode:** 2.x needs nothing extra (intercom follows OpenCode's background service). On 1.18, start it with `ic-opencode`.
+
+| | Claude Code | Codex | Gemini CLI | OpenCode |
+|---|---|---|---|---|
+| send (MCP tools) | ✓ | ✓ | ✓ | ✓ |
+| receive while idle | with `ic-claude` | ✓ | in tmux | ✓ |
+| receive at turn end | ✓ | ✓ | ✓ | ✓ |
+| reach closed sessions | ✓ | ✓ | ✓ | ✓ |
+| tested live | ✓ | ✓ | not yet (needs a Google login) | ✓ |
 
 ## Use
 

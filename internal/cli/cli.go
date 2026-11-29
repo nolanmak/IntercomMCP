@@ -47,7 +47,8 @@ Usage:
   intercom login [--hub URL] [--machine NAME] | logout | devices | revoke <machine>
   intercom setup [--dry-run] [--local] | doctor
   intercom daemon                             run the daemon (normally via launchd/systemd)
-  intercom mcp [--agent claude|codex]         stdio MCP server (registered by setup)
+  intercom launch opencode [args]             run OpenCode so intercom can reach it (setup installs ic-opencode)
+  intercom mcp [--agent claude|codex|gemini|opencode]  stdio MCP server (registered by setup)
   intercom hook <claude|codex> <event>        agent hook handler (registered by setup)
   intercom version
 `
@@ -114,6 +115,8 @@ func Main(args []string) int {
 		})
 	case "revoke":
 		return simple(sockapi.Request{Op: sockapi.OpRevoke, Machine: first(rest)}, func(*sockapi.Response) { fmt.Println("revoked") })
+	case "launch":
+		return cmdLaunch(rest)
 	case "login":
 		return call(LoginFunc, rest)
 	case "logout":

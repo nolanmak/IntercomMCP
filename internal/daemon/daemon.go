@@ -41,7 +41,9 @@ type Session struct {
 	TmuxSocket     string `json:"tmux_socket,omitempty"`
 	TmuxPane       string `json:"tmux_pane,omitempty"`
 	TranscriptPath string `json:"transcript_path,omitempty"`
-	AgentHome      string `json:"agent_home,omitempty"` // CODEX_HOME for Codex sessions
+	AgentHome      string `json:"agent_home,omitempty"`   // CODEX_HOME for Codex sessions
+	AgentURL       string `json:"agent_url,omitempty"`    // OpenCode server URL
+	AgentSecret    string `json:"agent_secret,omitempty"` // OpenCode server password
 	TranscriptOff  int64  `json:"transcript_off,omitempty"`
 	InFlight       string `json:"in_flight,omitempty"`
 	InFlightSince  int64  `json:"in_flight_since,omitempty"`
@@ -81,6 +83,7 @@ type Daemon struct {
 	subs      map[int]*subscriber // by agent pid
 	waiters   map[string][]chan struct{}
 	headless  map[string]*headlessRun // by session id
+	opencode  map[string]*ocInstance  // attached OpenCode servers by URL
 	transport Transport
 	// TransportFactory builds the hub transport from the config (nil = not signed in).
 	TransportFactory func(cfg *config.Config) Transport
@@ -89,9 +92,10 @@ type Daemon struct {
 	now              func() time.Time
 
 	// adapters (replaceable in tests)
-	runCodexQueue func(home, sessionID, text string) error
-	runTmux       func(socket, pane, text string) error
-	startHeadless func(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) error
+	runCodexQueue    func(home, sessionID, text string) error
+	runOpencodeQueue func(url, password, sessionID, text string) error
+	runTmux          func(socket, pane, text string) error
+	startHeadless    func(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) error
 }
 
 type subscriber struct {
@@ -129,6 +133,7 @@ func New(cfg *config.Config, logger *log.Logger) (*Daemon, error) {
 		now:      time.Now,
 	}
 	d.runCodexQueue = runCodexQueue
+	d.runOpencodeQueue = runOpencodeQueue
 	d.runTmux = runTmux
 	d.startHeadless = startHeadlessRun
 	return d, nil
@@ -194,6 +199,7 @@ func (d *Daemon) Run() error {
 	d.reconcileOnStart()
 	d.mu.Unlock()
 
+	go d.attachOpencodeService()
 	go d.loop()
 	d.logf("intercom daemon listening on %s (machine %s)", sock, d.cfg.Machine)
 	for {
@@ -217,6 +223,7 @@ func (d *Daemon) loop() {
 	tick := time.NewTicker(time.Second)
 	defer tick.Stop()
 	var n int
+	lastSvc := time.Now()
 	for {
 		select {
 		case <-d.kick:
@@ -236,6 +243,10 @@ func (d *Daemon) loop() {
 			d.st.purge(d.now().Add(-14 * 24 * time.Hour).Unix())
 		}
 		d.mu.Unlock()
+		if time.Since(lastSvc) > 30*time.Second {
+			lastSvc = time.Now()
+			go d.attachOpencodeService()
+		}
 	}
 }
 
@@ -302,6 +313,8 @@ func (d *Daemon) handle(req sockapi.Request) *sockapi.Response {
 		return d.handleRevoke(req)
 	case sockapi.OpReload:
 		return d.handleReload()
+	case sockapi.OpAttach:
+		return d.handleAttach(req)
 	}
 	return errResp("bad_op", "unknown op "+req.Op)
 }
@@ -386,6 +399,17 @@ func (d *Daemon) notify(id string) {
 		default:
 		}
 	}
+}
+
+// runQueue delivers through the agent's native session queue.
+func (d *Daemon) runQueue(se *Session, text string) error {
+	switch se.Agent {
+	case "codex":
+		return d.runCodexQueue(se.AgentHome, se.SessionID, text)
+	case "opencode":
+		return d.runOpencodeQueue(se.AgentURL, se.AgentSecret, se.SessionID, text)
+	}
+	return fmt.Errorf("%s has no session queue", se.Agent)
 }
 
 // blockedOn reports whether someone is blocked waiting on message id. Caller holds mu.

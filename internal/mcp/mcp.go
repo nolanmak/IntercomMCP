@@ -80,6 +80,9 @@ func detectAgent() string {
 	if os.Getenv("CODEX_HOME") != "" || os.Getenv("CODEX_SANDBOX") != "" {
 		return "codex"
 	}
+	if os.Getenv("GEMINI_CLI") != "" || os.Getenv("GEMINI_SESSION_ID") != "" {
+		return "gemini"
+	}
 	return ""
 }
 

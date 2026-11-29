@@ -32,6 +32,7 @@ type hookPayload struct {
 
 // handleSessionEvent applies one hook event (§6.4).
 func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
+	req.Event, req.Payload = normalizeEvent(req.Agent, req.Event, req.Payload)
 	var p hookPayload
 	_ = json.Unmarshal(req.Payload, &p)
 	if req.Caller.Run != "" {
@@ -142,7 +143,7 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 		}
 		se.State = StateIdle
 		se.BusySince = 0
-		if req.Event == "Stop" {
+		if req.Event == "Stop" && profile(se.Agent).stopHook {
 			if m := d.nextDeliverable(se); m != nil {
 				// stop-hook adapter: reserve, let the hook print, commit on "printed" (§7.3).
 				m.ReservedUntil = now + 10
@@ -183,8 +184,9 @@ func (d *Daemon) handlePrinted(req sockapi.Request) *sockapi.Response {
 	if se == nil {
 		return &sockapi.Response{OK: true}
 	}
-	// A stop-hook delivery fires no UserPromptSubmit (S5), so the turn has started.
-	d.handOver(se, m, true)
+	// A stop-hook delivery fires no turn-start hook in Claude and Codex (S5), so
+	// the turn has started; Gemini fires BeforeAgent again for it.
+	d.handOver(se, m, !profile(se.Agent).stopHookRefiresStart)
 	return &sockapi.Response{OK: true}
 }
 
@@ -349,18 +351,22 @@ func (d *Daemon) availableAdapters(se *Session) []string {
 	var out []string
 	switch se.State {
 	case StateIdle, StateBusy:
-		if se.Agent == "claude" {
-			if sub := d.subs[se.AgentPID]; sub != nil && sub.channel {
+		if sub := d.subs[se.AgentPID]; sub != nil && sub.channel {
+			if se.Agent == "claude" {
 				out = append(out, "claude-channel")
+			} else {
+				out = append(out, se.Agent+"-push")
 			}
 		}
-		if se.Agent == "codex" {
-			out = append(out, "codex-queue")
+		if profile(se.Agent).queue {
+			out = append(out, se.Agent+"-queue")
 		}
 		if se.TmuxPane != "" {
 			out = append(out, "tmux")
 		}
-		out = append(out, "stop-hook")
+		if profile(se.Agent).stopHook {
+			out = append(out, "stop-hook")
+		}
 	case StateDormant:
 		if d.pol.Get().ResumeDormant {
 			out = append(out, se.Agent+"-resume")
@@ -538,7 +544,7 @@ func pidAlive(pid int) bool {
 // tailTranscripts detects Claude interrupts, which fire no Stop hook (§6.4, S5).
 func (d *Daemon) tailTranscripts() {
 	for _, se := range d.sessions {
-		if se.State != StateBusy || se.Agent != "claude" || se.TranscriptPath == "" {
+		if se.State != StateBusy || !profile(se.Agent).transcriptTail || se.TranscriptPath == "" {
 			continue
 		}
 		interrupted, off := scanForInterrupt(se.TranscriptPath, se.TranscriptOff, se.BusySince)

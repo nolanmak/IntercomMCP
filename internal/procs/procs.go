@@ -17,7 +17,7 @@ func AgentPID(agent string) int {
 		return v // tests and wrappers can name the agent process explicitly
 	}
 	// Claude exports its pid to hooks; skip the ps walk (slow under load).
-	if v, err := strconv.Atoi(os.Getenv("CLAUDE_PID")); err == nil && v > 0 && agent != "codex" {
+	if v, err := strconv.Atoi(os.Getenv("CLAUDE_PID")); err == nil && v > 0 && agent == "claude" {
 		return v
 	}
 	pid := os.Getppid()
@@ -36,7 +36,7 @@ func AgentPID(agent string) int {
 		}
 		pid = ppid
 	}
-	if v, err := strconv.Atoi(os.Getenv("CLAUDE_PID")); err == nil && agent != "codex" {
+	if v, err := strconv.Atoi(os.Getenv("CLAUDE_PID")); err == nil && agent == "claude" {
 		return v
 	}
 	return os.Getppid()
@@ -47,9 +47,12 @@ func isAgent(args, agent string) bool {
 	if len(fields) == 0 {
 		return false
 	}
-	names := []string{"claude", "codex"}
-	if agent == "claude" || agent == "codex" {
-		names = []string{agent}
+	names := []string{"claude", "codex", "gemini", "opencode"}
+	for _, n := range names {
+		if agent == n {
+			names = []string{agent}
+			break
+		}
 	}
 	check := func(s string) bool {
 		b := filepath.Base(s)
@@ -69,7 +72,7 @@ func isAgent(args, agent string) bool {
 		return check(b)
 	}
 	// Native Claude installs exec a versioned binary under …/claude/versions/.
-	return agent != "codex" && strings.Contains(fields[0], "/claude/versions/")
+	return (agent == "claude" || agent == "") && strings.Contains(fields[0], "/claude/versions/")
 }
 
 // info returns a process's parent pid and command line.

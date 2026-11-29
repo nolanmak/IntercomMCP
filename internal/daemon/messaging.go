@@ -110,8 +110,8 @@ func (d *Daemon) buildPrompt(sender *Session, req sockapi.Request) (*protocol.En
 		if f := d.checkLogin(login); f != nil {
 			return nil, false, f
 		}
-		if req.Spawn.Agent != "claude" && req.Spawn.Agent != "codex" {
-			return nil, false, &protocol.Failure{Reason: "bad_request", Detail: "spawn agent must be claude or codex"}
+		if _, ok := agents[req.Spawn.Agent]; !ok {
+			return nil, false, &protocol.Failure{Reason: "bad_request", Detail: "spawn agent must be one of " + strings.Join(AgentNames(), ", ")}
 		}
 		env.Spawn = req.Spawn
 		env.To = protocol.Party{Login: d.cfg.Login, Machine: orStr(machine, d.cfg.Machine)}
@@ -188,7 +188,7 @@ func (d *Daemon) acceptInbound(env *protocol.Envelope, viaHub bool) *protocol.Fa
 			return &protocol.Failure{Reason: reason, Detail: err.Error()}
 		}
 		id := protocol.NewID()
-		if env.Spawn.Agent == "claude" {
+		if profile(env.Spawn.Agent).spawnIDKnown {
 			id = newUUID()
 		} else {
 			id = "pending-" + strings.TrimPrefix(id, "msg_")
@@ -286,8 +286,8 @@ func (d *Daemon) deliverAll() {
 			// A closed Codex TUI often leaves its thread loaded in Codex's
 			// app-server, which then owns it (headless resume fails with
 			// "already has an active writer"); codex queue reaches it there.
-			if se.Agent == "codex" && m.Env.Spawn == nil && !strings.HasPrefix(se.SessionID, "pending-") {
-				if err := d.runCodexQueue(se.AgentHome, se.SessionID, protocol.Wrap(&m.Env)); err == nil {
+			if profile(se.Agent).queue && m.Env.Spawn == nil && !strings.HasPrefix(se.SessionID, "pending-") {
+				if err := d.runQueue(se, protocol.Wrap(&m.Env)); err == nil {
 					se.State = StateIdle
 					d.handOver(se, m, false)
 					continue
@@ -308,17 +308,17 @@ func (d *Daemon) deliverAll() {
 		// idle live session: push adapters in order (§7.3).
 		text := protocol.Wrap(&m.Env)
 		switch {
-		case se.Agent == "claude" && d.subs[se.AgentPID] != nil && d.subs[se.AgentPID].channel:
+		case d.subs[se.AgentPID] != nil && d.subs[se.AgentPID].channel:
 			sub := d.subs[se.AgentPID]
 			m.ReservedUntil = d.now().Unix() + 10
 			_ = d.st.putMsg(m)
 			sub.pending[m.ID] = true
-			if err := sub.enc.Encode(sockapi.Event{Op: "deliver", ID: m.ID, Content: text, Sender: m.Env.From.FullAddress()}); err != nil {
+			if err := sub.enc.Encode(sockapi.Event{Op: "deliver", ID: m.ID, Content: text, Sender: m.Env.From.FullAddress(), SessionID: se.SessionID}); err != nil {
 				delete(sub.pending, m.ID)
 				sub.conn.Close()
 			}
-		case se.Agent == "codex":
-			if err := d.runCodexQueue(se.AgentHome, se.SessionID, text); err != nil {
+		case profile(se.Agent).queue:
+			if err := d.runQueue(se, text); err != nil {
 				d.adapterFailed(m, err)
 				continue
 			}

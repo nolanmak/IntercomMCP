@@ -26,6 +26,9 @@ var ClaudeEvents = []string{"SessionStart", "UserPromptSubmit", "Stop", "StopFai
 // CodexEvents are the Codex hooks intercom installs (S3).
 var CodexEvents = []string{"SessionStart", "UserPromptSubmit", "Stop", "Interrupt", "SessionEnd"}
 
+// GeminiEvents are the Gemini CLI hooks intercom installs (#25).
+var GeminiEvents = []string{"SessionStart", "BeforeAgent", "AfterAgent", "SessionEnd"}
+
 // Tools are the MCP tools pre-approved in Codex.
 var Tools = []string{"list_sessions", "send", "await", "reply", "peek_inbox", "set_name", "whoami"}
 
@@ -119,6 +122,13 @@ func Setup(args []string, login func([]string) int) int {
 			return writeSkill(filepath.Join(codexHome(), "skills", "intercom", "SKILL.md"))
 		})
 	}
+	if _, err := exec.LookPath("gemini"); err == nil || fileExists(filepath.Join(home(), ".gemini")) {
+		step("add intercom hooks and MCP server to ~/.gemini/settings.json", func() error { return installGemini(bin) })
+	}
+	if _, err := exec.LookPath("opencode"); err == nil || fileExists(opencodeDir()) {
+		step("install launcher ~/.local/bin/ic-opencode (OpenCode reachable by intercom)", func() error { return installOpencodeLauncher(bin) })
+		step("register MCP server 'intercom' in "+filepath.Join(opencodeDir(), "opencode.json"), func() error { return installOpencodeMCP(bin) })
+	}
 	if *dry {
 		return 0
 	}
@@ -127,6 +137,7 @@ func Setup(args []string, login func([]string) int) int {
 	fmt.Println("  • Start Claude with `ic-claude` so messages reach it even while idle (confirm the one-time")
 	fmt.Println("    development-channel prompt). Plain `claude` sessions still receive at their next turn end.")
 	fmt.Println("  • Start Codex once and choose \"Trust all\" when it says \"Hooks need review\".")
+	fmt.Println("  • Start OpenCode with `ic-opencode` (OpenCode 1.18+) so intercom can reach it.")
 	fmt.Println("  • Run `intercom doctor` to check everything.")
 	if failed {
 		return 1
@@ -154,7 +165,7 @@ func pathEnv() string {
 		}
 		dirs = append(dirs, d)
 	}
-	for _, a := range []string{"claude", "codex", "tmux"} {
+	for _, a := range []string{"claude", "codex", "gemini", "opencode", "tmux"} {
 		if p, err := exec.LookPath(a); err == nil {
 			add(filepath.Dir(p))
 		}
@@ -372,6 +383,93 @@ func installCodex(bin string) error {
 	return os.WriteFile(path, []byte(strings.TrimLeft(s, "\n")), 0o600)
 }
 
+func opencodeDir() string {
+	if d := os.Getenv("OPENCODE_CONFIG_DIR"); d != "" {
+		return d
+	}
+	return filepath.Join(home(), ".config", "opencode")
+}
+
+// readJSON reads a JSON object file (missing = empty) and backs it up.
+func readJSON(path string) (map[string]any, error) {
+	m := map[string]any{}
+	b, err := os.ReadFile(path)
+	if err != nil {
+		return m, nil
+	}
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, fmt.Errorf("%s is not plain JSON (comments aren't supported here): %w", path, err)
+	}
+	_ = os.WriteFile(path+".intercom-backup", b, 0o600)
+	return m, nil
+}
+
+func writeJSON(path string, m map[string]any) error {
+	b, _ := json.MarshalIndent(m, "", "  ")
+	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	return os.WriteFile(path, append(b, '\n'), 0o600)
+}
+
+// installGemini merges intercom's hooks and MCP server into ~/.gemini/settings.json.
+func installGemini(bin string) error {
+	path := filepath.Join(home(), ".gemini", "settings.json")
+	s, err := readJSON(path)
+	if err != nil {
+		return err
+	}
+	hc, _ := s["hooksConfig"].(map[string]any)
+	if hc == nil {
+		hc = map[string]any{}
+	}
+	hc["enabled"] = true // Gemini runs no hooks unless this is set
+	s["hooksConfig"] = hc
+	hooks, _ := s["hooks"].(map[string]any)
+	if hooks == nil {
+		hooks = map[string]any{}
+	}
+	for _, ev := range GeminiEvents {
+		groups, _ := hooks[ev].([]any)
+		groups = withoutIntercom(groups)
+		groups = append(groups, map[string]any{"hooks": []any{map[string]any{
+			"type": "command", "command": fmt.Sprintf("%s hook gemini %s", shellQuote(bin), ev), "timeout": 10000,
+		}}})
+		hooks[ev] = groups
+	}
+	s["hooks"] = hooks
+	servers, _ := s["mcpServers"].(map[string]any)
+	if servers == nil {
+		servers = map[string]any{}
+	}
+	servers["intercom"] = map[string]any{"command": bin, "args": []any{"mcp", "--agent", "gemini"}, "timeout": 660000, "trust": true}
+	s["mcpServers"] = servers
+	return writeJSON(path, s)
+}
+
+func installOpencodeLauncher(bin string) error {
+	dir := filepath.Join(home(), ".local", "bin")
+	_ = os.MkdirAll(dir, 0o755)
+	body := fmt.Sprintf("#!/bin/sh\n# OpenCode with its server attached to intercom. Installed by intercom setup.\nexec %s launch opencode \"$@\"\n", shellQuote(bin))
+	return os.WriteFile(filepath.Join(dir, "ic-opencode"), []byte(body), 0o755)
+}
+
+func installOpencodeMCP(bin string) error {
+	path := filepath.Join(opencodeDir(), "opencode.json")
+	s, err := readJSON(path)
+	if err != nil {
+		return err
+	}
+	if _, ok := s["$schema"]; !ok {
+		s["$schema"] = "https://opencode.ai/config.json"
+	}
+	mcp, _ := s["mcp"].(map[string]any)
+	if mcp == nil {
+		mcp = map[string]any{}
+	}
+	mcp["intercom"] = map[string]any{"type": "local", "command": []any{bin, "mcp", "--agent", "opencode"}, "enabled": true}
+	s["mcp"] = mcp
+	return writeJSON(path, s)
+}
+
 // Doctor runs `intercom doctor`.
 func Doctor(args []string) int {
 	bad := 0
@@ -433,6 +531,17 @@ func Doctor(args []string) int {
 		}
 	} else {
 		warn("codex not on PATH")
+	}
+	if _, err := exec.LookPath("gemini"); err == nil {
+		b, _ := os.ReadFile(filepath.Join(home(), ".gemini", "settings.json"))
+		g := string(b)
+		check(strings.Contains(g, "hook gemini AfterAgent") && strings.Contains(g, `"intercom"`), "Gemini CLI hooks and MCP server", "run `intercom setup`")
+	}
+	if _, err := exec.LookPath("opencode"); err == nil {
+		_, perr := os.Stat(filepath.Join(home(), ".local", "bin", "ic-opencode"))
+		check(perr == nil, "ic-opencode launcher", "run `intercom setup`")
+		b, _ := os.ReadFile(filepath.Join(opencodeDir(), "opencode.json"))
+		check(strings.Contains(string(b), `"intercom"`), "OpenCode MCP server 'intercom'", "run `intercom setup`")
 	}
 	if _, err := exec.LookPath("tmux"); err != nil {
 		warn("tmux not installed (optional fallback adapter)")

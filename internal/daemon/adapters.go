@@ -5,7 +5,6 @@ import (
 	"bytes"
 	"context"
 	"crypto/rand"
-	"encoding/json"
 	"fmt"
 	"os"
 	"os/exec"
@@ -93,25 +92,6 @@ type headlessRun struct {
 	msgID string
 }
 
-// permissionArgs maps headless_permission_mode to agent flags (§7.9).
-func permissionArgs(agent, mode string) ([]string, error) {
-	switch agent + "/" + mode {
-	case "claude/default":
-		return []string{"--permission-mode", "default"}, nil
-	case "claude/edits":
-		return []string{"--permission-mode", "acceptEdits"}, nil
-	case "claude/bypass":
-		return []string{"--permission-mode", "bypassPermissions"}, nil
-	case "codex/default":
-		return []string{"-s", "read-only"}, nil
-	case "codex/edits":
-		return []string{"-s", "workspace-write"}, nil
-	case "codex/bypass":
-		return []string{"--dangerously-bypass-approvals-and-sandbox"}, nil
-	}
-	return nil, fmt.Errorf("unknown headless_permission_mode %q", mode)
-}
-
 // startHeadlessRun resumes a dormant session or spawns a new one (§7.9).
 // Caller holds mu; the process finishes asynchronously.
 func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) error {
@@ -120,39 +100,11 @@ func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) err
 	if err != nil {
 		return err
 	}
-	text := protocol.Wrap(&m.Env)
-	var cmd *exec.Cmd
-	var lastFile string
-	switch se.Agent {
-	case "claude":
-		args := []string{"-p", "--output-format", "json"}
-		if spawn != nil {
-			args = append(args, "--session-id", se.SessionID)
-		} else {
-			args = append(args, "--resume", se.SessionID)
-		}
-		args = append(args, perm...)
-		args = append(args, text)
-		cmd = exec.Command(agentBin("claude"), args...)
-	case "codex":
-		f, err := os.CreateTemp("", "intercom-codex-*.txt")
-		if err != nil {
-			return err
-		}
-		lastFile = f.Name()
-		f.Close()
-		// exec-level flags must come before the `resume` subcommand, which
-		// rejects -s and friends.
-		args := []string{"exec", "--json", "--skip-git-repo-check", "-o", lastFile}
-		args = append(args, perm...)
-		if spawn == nil {
-			args = append(args, "resume", se.SessionID)
-		}
-		args = append(args, text)
-		cmd = exec.Command(agentBin("codex"), args...)
-	default:
-		return fmt.Errorf("unknown agent %q", se.Agent)
+	h, err := headlessCommand(se, spawn != nil, perm, protocol.Wrap(&m.Env))
+	if err != nil {
+		return err
 	}
+	cmd := h.cmd
 	cmd.Dir = se.Cwd
 	cmd.Env = append(agentEnv(se.AgentHome), "INTERCOM_RUN="+m.ID, "INTERCOM_SESSION_ID="+se.SessionID)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
@@ -178,36 +130,20 @@ func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) err
 			line := sc.Bytes()
 			stdout.Write(line)
 			stdout.WriteByte('\n')
-			if se.Agent == "codex" && strings.HasPrefix(sessionID, "pending-") {
-				var ev struct {
-					Type     string `json:"type"`
-					ThreadID string `json:"thread_id"`
-				}
-				if json.Unmarshal(line, &ev) == nil && ev.Type == "thread.started" && ev.ThreadID != "" {
-					d.rekeySession(sessionID, ev.ThreadID)
-					sessionID = ev.ThreadID
+			if h.idFromLine != nil && strings.HasPrefix(sessionID, "pending-") {
+				if id := h.idFromLine(line); id != "" {
+					d.rekeySession(sessionID, id)
+					sessionID = id
 				}
 			}
 		}
 		werr := cmd.Wait()
 		timedOut := !timer.Stop()
 		text := ""
-		switch se.Agent {
-		case "claude":
-			var res struct {
-				Result  string `json:"result"`
-				IsError bool   `json:"is_error"`
-			}
-			raw := stdout.Bytes()
-			if i := bytes.IndexByte(raw, '{'); i >= 0 && json.Unmarshal(raw[i:], &res) == nil && !res.IsError && werr == nil {
-				text = res.Result
-			}
-		case "codex":
-			if b, err := os.ReadFile(lastFile); err == nil && werr == nil {
-				text = strings.TrimSpace(string(b))
-			}
-			os.Remove(lastFile)
+		if werr == nil {
+			text = h.result(stdout.Bytes())
 		}
+		h.cleanup()
 		if text == "" {
 			d.logf("headless %s run for %s ended without text (err=%v): %s", se.Agent, sessionID, werr, trunc(strings.TrimSpace(stderr.String()), 500))
 		}
