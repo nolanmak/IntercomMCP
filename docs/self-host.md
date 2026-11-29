@@ -24,16 +24,19 @@ Edit `wrangler.toml`:
 
 ```toml
 [vars]
-GITHUB_CLIENT_ID = "Iv1.xxxxxxxx"
-ALLOWED_GITHUB_IDS = "123456,234567"   # who may sign in; empty = anyone with a GitHub account
+GITHUB_CLIENT_ID = "Iv1.xxxxxxxx"   # optional: enables `intercom login` device flow
 MIN_CLIENT_VERSION = "0.0.0"
 ```
 
-Your numeric GitHub id: `gh api user -q .id` (or `curl https://api.github.com/users/<login>`).
+Deploy, then **immediately** restrict sign-in (unset = anyone with a GitHub account). It's a secret so a
+later `wrangler deploy` can't reset it:
 
 ```sh
 npx wrangler deploy
+gh api user -q .id | npx wrangler secret put ALLOWED_GITHUB_IDS   # comma-separate several ids
 ```
+
+Without an OAuth App, sign in with an existing GitHub token: `intercom login --hub <url> --github-token "$(gh auth token)"`.
 
 Optionally add a custom domain to the Worker in the Cloudflare dashboard.
 

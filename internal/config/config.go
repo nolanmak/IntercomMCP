@@ -14,7 +14,7 @@ import (
 
 // DefaultHubURL is the official hosted hub (spec D2, O6). Self-hosters pass
 // `intercom login --hub`.
-const DefaultHubURL = "https://intercom-hub.shipsystems.ai"
+const DefaultHubURL = "https://intercom-hub.nolanmak7.workers.dev"
 
 // Home returns the intercom directory: $INTERCOM_HOME or ~/.intercom.
 func Home() string {
