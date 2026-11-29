@@ -68,6 +68,7 @@ type Transport interface {
 	State() string
 	Devices() ([]sockapi.Device, error)
 	Revoke(machine string) error
+	Stop()
 }
 
 // Daemon is the running daemon.
@@ -81,9 +82,11 @@ type Daemon struct {
 	waiters   map[string][]chan struct{}
 	headless  map[string]*headlessRun // by session id
 	transport Transport
-	kick      chan struct{}
-	log       *log.Logger
-	now       func() time.Time
+	// TransportFactory builds the hub transport from the config (nil = not signed in).
+	TransportFactory func(cfg *config.Config) Transport
+	kick             chan struct{}
+	log              *log.Logger
+	now              func() time.Time
 
 	// adapters (replaceable in tests)
 	runCodexQueue func(home, sessionID, text string) error
@@ -138,8 +141,33 @@ func (d *Daemon) SetTransport(t Transport) {
 	d.mu.Unlock()
 }
 
+// RestartTransport (re)connects to the hub per the current config.
+func (d *Daemon) RestartTransport() {
+	d.mu.Lock()
+	old := d.transport
+	d.transport = nil
+	cfg := d.cfg
+	f := d.TransportFactory
+	d.mu.Unlock()
+	if old != nil {
+		old.Stop()
+	}
+	if f == nil {
+		return
+	}
+	if t := f(cfg); t != nil {
+		d.mu.Lock()
+		d.transport = t
+		d.mu.Unlock()
+	}
+}
+
 // Config returns the daemon's config.
-func (d *Daemon) Config() *config.Config { return d.cfg }
+func (d *Daemon) Config() *config.Config {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	return d.cfg
+}
 
 func (d *Daemon) logf(format string, a ...any) {
 	if d.log != nil {

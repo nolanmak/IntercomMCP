@@ -1,0 +1,21 @@
+{
+  "name": "intercom-hub",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "wrangler dev",
+    "deploy": "wrangler deploy",
+    "test": "vitest run",
+    "typecheck": "tsc --noEmit",
+    "types": "wrangler types",
+    "gen:protocol": "json2ts -i ../protocol/schema.json -o src/protocol.gen.ts --bannerComment '/* Generated from protocol/schema.json by `npm run gen:protocol`. Do not edit. */'",
+    "check:protocol": "npm run gen:protocol && git diff --exit-code src/protocol.gen.ts"
+  },
+  "devDependencies": {
+    "@cloudflare/vitest-plugin": "^1.10.0",
+    "json-schema-to-typescript": "^15.0.4",
+    "typescript": "^5.9.0",
+    "vitest": "^4.1.0",
+    "wrangler": "^4.169.0"
+  }
+}

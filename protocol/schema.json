@@ -1,0 +1,93 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "$id": "https://github.com/nolanmak/IntercomMCP/protocol/schema.json",
+  "title": "IntercomFrame",
+  "description": "Hub WebSocket frames (spec §9.2) and the message envelope (§7.1). Source of truth for D16.",
+  "$defs": {
+    "Party": {
+      "type": "object",
+      "properties": {
+        "user_id": { "type": "integer" },
+        "login": { "type": "string" },
+        "machine": { "type": "string" },
+        "session": { "type": "string" },
+        "session_id": { "type": "string" }
+      }
+    },
+    "Spawn": {
+      "type": "object",
+      "required": ["agent", "cwd"],
+      "properties": { "agent": { "enum": ["claude", "codex"] }, "cwd": { "type": "string" } }
+    },
+    "Envelope": {
+      "type": "object",
+      "required": ["v", "id", "kind", "from", "to", "thread", "hops", "want_reply", "ttl_s", "created_at", "body"],
+      "properties": {
+        "v": { "const": 1 },
+        "id": { "type": "string", "pattern": "^msg_[0-9A-Z]{26}$" },
+        "kind": { "enum": ["prompt", "reply"] },
+        "from": { "$ref": "#/$defs/Party" },
+        "to": { "$ref": "#/$defs/Party" },
+        "in_reply_to": { "type": "string" },
+        "thread": { "type": "string" },
+        "hops": { "type": "integer", "minimum": 0 },
+        "want_reply": { "type": "boolean" },
+        "ttl_s": { "type": "integer", "minimum": 60, "maximum": 604800 },
+        "expires_at": { "type": "string" },
+        "created_at": { "type": "string" },
+        "spawn": { "$ref": "#/$defs/Spawn" },
+        "body": { "type": "string", "maxLength": 32768 }
+      }
+    },
+    "Failure": {
+      "type": "object",
+      "required": ["reason"],
+      "properties": { "reason": { "type": "string" }, "detail": { "type": "string" } }
+    },
+    "SessionInfo": {
+      "type": "object",
+      "required": ["machine", "name", "session_id", "agent", "state", "device_online"],
+      "properties": {
+        "login": { "type": "string" },
+        "machine": { "type": "string" },
+        "name": { "type": "string" },
+        "session_id": { "type": "string" },
+        "agent": { "type": "string" },
+        "state": { "type": "string" },
+        "cwd": { "type": "string" },
+        "adapters": { "type": "array", "items": { "type": "string" } },
+        "last_activity": { "type": "string" },
+        "device_online": { "type": "boolean" }
+      }
+    }
+  },
+  "type": "object",
+  "required": ["t"],
+  "properties": {
+    "t": { "enum": ["hello", "welcome", "sessions_sync", "sessions_query", "sessions_view", "envelope", "ack", "status", "error", "revoked", "ping", "pong"] },
+    "protocol_v": { "type": "integer" },
+    "client_version": { "type": "string" },
+    "device_id": { "type": "string" },
+    "user_id": { "type": "integer" },
+    "login": { "type": "string" },
+    "machine": { "type": "string" },
+    "envelope": { "$ref": "#/$defs/Envelope" },
+    "id": { "type": "string" },
+    "status": { "enum": ["created", "sent", "stored_at_hub", "at_device", "delivered", "replied", "failed", "expired"] },
+    "failure": { "$ref": "#/$defs/Failure" },
+    "spawned_address": { "type": "string" },
+    "code": { "type": "string" },
+    "message": { "type": "string" },
+    "full": { "type": "boolean" },
+    "upsert": { "type": "array", "items": { "$ref": "#/$defs/SessionInfo" } },
+    "remove": { "type": "array", "items": { "type": "string" } },
+    "sessions": { "type": "array", "items": { "$ref": "#/$defs/SessionInfo" } }
+  },
+  "allOf": [
+    { "if": { "properties": { "t": { "const": "envelope" } } }, "then": { "required": ["envelope"] } },
+    { "if": { "properties": { "t": { "const": "ack" } } }, "then": { "required": ["id"] } },
+    { "if": { "properties": { "t": { "const": "status" } } }, "then": { "required": ["id", "status"] } },
+    { "if": { "properties": { "t": { "const": "hello" } } }, "then": { "required": ["protocol_v", "client_version"] } },
+    { "if": { "properties": { "t": { "const": "error" } } }, "then": { "required": ["code"] } }
+  ]
+}

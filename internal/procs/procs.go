@@ -13,6 +13,9 @@ import (
 // AgentPID walks up from the parent process to the nearest claude/codex
 // process. Falls back to $CLAUDE_PID, then the parent pid.
 func AgentPID(agent string) int {
+	if v, err := strconv.Atoi(os.Getenv("INTERCOM_AGENT_PID")); err == nil && v > 0 {
+		return v // tests and wrappers can name the agent process explicitly
+	}
 	// Claude exports its pid to hooks; skip the ps walk (slow under load).
 	if v, err := strconv.Atoi(os.Getenv("CLAUDE_PID")); err == nil && v > 0 && agent != "codex" {
 		return v
