@@ -283,6 +283,16 @@ func (d *Daemon) deliverAll() {
 			if !pol.ResumeDormant && m.Env.Spawn == nil {
 				continue
 			}
+			// A closed Codex TUI often leaves its thread loaded in Codex's
+			// app-server, which then owns it (headless resume fails with
+			// "already has an active writer"); codex queue reaches it there.
+			if se.Agent == "codex" && m.Env.Spawn == nil && !strings.HasPrefix(se.SessionID, "pending-") {
+				if err := d.runCodexQueue(se.AgentHome, se.SessionID, protocol.Wrap(&m.Env)); err == nil {
+					se.State = StateIdle
+					d.handOver(se, m, false)
+					continue
+				}
+			}
 			if len(d.headless) >= pol.MaxHeadless {
 				continue
 			}

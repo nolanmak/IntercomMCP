@@ -10,6 +10,7 @@ import (
 	"github.com/nolanmak/IntercomMCP/internal/config"
 	"github.com/nolanmak/IntercomMCP/internal/daemon"
 	"github.com/nolanmak/IntercomMCP/internal/protocol"
+	"github.com/nolanmak/IntercomMCP/internal/setup"
 	"github.com/nolanmak/IntercomMCP/internal/sockapi"
 	"github.com/nolanmak/IntercomMCP/internal/transport"
 )
@@ -18,6 +19,8 @@ func init() {
 	LoginFunc = cmdLogin
 	LogoutFunc = cmdLogout
 	StartTransport = startTransport
+	SetupFunc = func(a []string) int { return setup.Setup(a, cmdLogin) }
+	DoctorFunc = setup.Doctor
 }
 
 // startTransport connects the daemon to its hub if the device is signed in,

@@ -51,7 +51,7 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 	pid := req.Caller.AgentPID
 	if se != nil {
 		d.logf("event %s %s session=%s state=%s in_flight=%s turn_started=%v hook_time=%d text=%q",
-			req.Agent, req.Event, se.Name, se.State, se.InFlight, se.TurnStarted, req.HookTime, trunc(p.LastAssistantMessage, 40))
+			req.Agent, req.Event, se.Name, se.State, se.InFlight, se.TurnStarted, req.HookTime, trunc(p.LastAssistantMessage, 300))
 	} else {
 		d.logf("event %s %s new session %s", req.Agent, req.Event, p.SessionID)
 	}

@@ -2,6 +2,7 @@ package daemon
 
 import (
 	"encoding/json"
+	"errors"
 	"os"
 	"path/filepath"
 	"strings"
@@ -215,6 +216,7 @@ func TestPolicyParseErrorFailsClosed(t *testing.T) {
 func TestDormantResume(t *testing.T) {
 	d, f := setup2(t)
 	event(t, d, "codex", "SessionEnd", "bbbb2222", 0, nil)
+	d.runCodexQueue = func(home, id, text string) error { return errors.New("no rollout found") }
 	d.mu.Lock()
 	if d.sessions["bbbb2222"].State != StateDormant {
 		t.Fatalf("want dormant, got %s", d.sessions["bbbb2222"].State)
@@ -354,5 +356,18 @@ func TestOutOfOrderHooks(t *testing.T) {
 	d.mu.Unlock()
 	if st != StateIdle {
 		t.Fatalf("got %s", st)
+	}
+}
+
+func TestDormantCodexTriesQueueFirst(t *testing.T) {
+	d, f := setup2(t)
+	event(t, d, "codex", "SessionEnd", "bbbb2222", 0, nil)
+	send(t, d, "aaaa1111", "bbbb2222", "still there?")
+	d.mu.Lock()
+	d.deliverAll()
+	st := d.sessions["bbbb2222"].State
+	d.mu.Unlock()
+	if len(f.queued["bbbb2222"]) != 1 || len(f.headless) != 0 || st != StateBusy {
+		t.Fatalf("queued=%d headless=%d state=%s", len(f.queued["bbbb2222"]), len(f.headless), st)
 	}
 }

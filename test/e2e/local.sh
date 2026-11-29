@@ -23,6 +23,9 @@ pane() { tmux capture-pane -p -t "$S:$1" | grep -v '^$' | tail -"${2:-8}"; }
 waitfor() { # waitfor <window> <text> <seconds>
 	i=0; while [ $i -lt "$3" ]; do pane "$1" 30 | grep -q "$2" && return 0; sleep 1; i=$((i+1)); done; return 1
 }
+logwait() { # logwait <regex> <seconds>: wait for a daemon log line (agents' final answers are logged)
+	i=0; while [ $i -lt "$2" ]; do grep -qE "$1" "$E2E/daemon.log" && return 0; sleep 1; i=$((i+1)); done; return 1
+}
 session_state() { icx sessions --json | python3 -c "import json,sys;print({s['name']:s['state'] for s in json.load(sys.stdin)}.get('$1',''))"; }
 
 # Stop Codex app-servers left over from a previous run of this test (they
@@ -63,14 +66,14 @@ echo "$r" | grep -q "$n" && ok "cli -> claude ($n)" || bad "cli -> claude: $r"
 n=$(nonce AB)
 tmux send-keys -t $S:claude -l "Use the intercom send tool to send session bravo the prompt 'Reply with exactly $n'. Then repeat exactly what came back."
 sleep 0.5; tmux send-keys -t $S:claude Enter
-waitfor claude "$n" 120 && [ "$(tmux capture-pane -p -t $S:claude -S -60 | grep -c "$n")" -ge 2 ] && ok "claude -> codex via MCP ($n)" || bad "claude -> codex via MCP"
+logwait "event claude Stop session=alpha .*$n" 180 && ok "claude -> codex via MCP ($n)" || bad "claude -> codex via MCP"
 
 # 4. Codex -> Claude through the MCP send tool (first call needs approval).
 sleep 5; n=$(nonce BA)
 tmux send-keys -t $S:codex -l "Use the intercom send tool to send session alpha the prompt 'Reply with exactly $n'. Then repeat exactly what came back."
 sleep 0.5; tmux send-keys -t $S:codex Enter
 if waitfor codex "Allow the intercom MCP server" 60; then tmux send-keys -t $S:codex 3; sleep 0.5; tmux send-keys -t $S:codex Enter; fi
-waitfor codex "$n\"" 180 && ok "codex -> claude via MCP ($n)" || bad "codex -> claude via MCP"
+logwait "event codex Stop session=bravo .*$n" 240 && ok "codex -> claude via MCP ($n)" || bad "codex -> claude via MCP"
 
 # 5. Policy: a denied cwd is rejected.
 sleep 5
@@ -80,7 +83,8 @@ icx status "$(echo "$r" | head -1)" 2>/dev/null | grep -q rejected_by_policy && 
 rm -f "$E2E/home/policy.toml"
 
 # 6. Dormant resume: end the Codex session, then message it (headless resume).
-tmux send-keys -t $S:codex C-c; sleep 1; tmux send-keys -t $S:codex C-c; sleep 12
+tmux kill-window -t $S:codex
+i=0; while [ $i -lt 40 ] && [ "$(session_state bravo)" != dormant ]; do sleep 1; i=$((i+1)); done
 st=$(session_state bravo); [ "$st" = dormant ] && ok "codex session went dormant" || bad "state after exit: $st"
 n=$(nonce DR); r=$(icx send bravo "Reply with exactly $n and nothing else." --wait --timeout 5m || true)
 echo "$r" | grep -q "$n" && ok "dormant resume ($n)" || bad "dormant resume: $r"
