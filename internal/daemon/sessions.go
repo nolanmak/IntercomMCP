@@ -51,7 +51,7 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 	pid := req.Caller.AgentPID
 	if se != nil {
 		d.logf("event %s %s session=%s state=%s in_flight=%s turn_started=%v hook_time=%d text=%q",
-			req.Agent, req.Event, se.Name, se.State, se.InFlight, se.TurnStarted, req.HookTime, trunc(p.LastAssistantMessage, 40))
+			req.Agent, req.Event, se.Name, se.State, se.InFlight, se.TurnStarted, req.HookTime, trunc(p.LastAssistantMessage, 300))
 	} else {
 		d.logf("event %s %s new session %s", req.Agent, req.Event, p.SessionID)
 	}
@@ -109,12 +109,12 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 			break
 		}
 		se.LastStartHook = req.HookTime
-		// The first turn start after a hand-over is that message's turn. Codex can
-		// fire UserPromptSubmit twice for one queued message, so a repeat is not
-		// treated as a new turn; interrupts end turns via the transcript tail
-		// (Claude), the Interrupt hook (Codex) or the watchdog.
 		if se.InFlight != "" {
-			se.TurnStarted = true
+			if !se.TurnStarted {
+				se.TurnStarted = true
+			} else {
+				d.turnEnded(se, "")
+			}
 		}
 		se.State = StateBusy
 		se.BusySince = now
