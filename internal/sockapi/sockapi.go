@@ -1,0 +1,209 @@
+// Package sockapi is the daemon's local socket protocol (spec §6.2):
+// newline-delimited JSON over ~/.intercom/daemon.sock. Request/response
+// connections carry one request and one response; subscription connections
+// stay open and stream deliver events.
+package sockapi
+
+import (
+	"bufio"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"net"
+	"time"
+
+	"github.com/nolanmak/IntercomMCP/internal/config"
+	"github.com/nolanmak/IntercomMCP/internal/protocol"
+)
+
+// Ops.
+const (
+	OpSessionEvent = "session_event"
+	OpPrinted      = "printed"
+	OpSend         = "send"
+	OpAwait        = "await"
+	OpStatus       = "status"
+	OpReply        = "reply"
+	OpPeekInbox    = "peek_inbox"
+	OpSetName      = "set_name"
+	OpWhoami       = "whoami"
+	OpSessions     = "sessions"
+	OpForget       = "forget"
+	OpDevices      = "devices"
+	OpRevoke       = "revoke"
+	OpSubscribe    = "subscribe"
+	OpDelivered    = "delivered"
+	OpPing         = "ping"
+	OpReload       = "reload"
+)
+
+// Caller identifies who is asking: a session id, an agent pid, or neither
+// (the device's cli pseudo-session).
+type Caller struct {
+	SessionID string `json:"session_id,omitempty"`
+	AgentPID  int    `json:"agent_pid,omitempty"`
+	Run       string `json:"run,omitempty"` // INTERCOM_RUN of a daemon-started run
+}
+
+// Request is any socket request.
+type Request struct {
+	Op     string `json:"op"`
+	Caller Caller `json:"caller"`
+
+	// session_event
+	Agent     string          `json:"agent,omitempty"`
+	Event     string          `json:"event,omitempty"`
+	Payload   json.RawMessage `json:"payload,omitempty"`
+	Tmux      string          `json:"tmux,omitempty"`       // $TMUX
+	TmuxPan   string          `json:"tmux_pane,omitempty"`  // $TMUX_PANE
+	HookTime  int64           `json:"hook_time,omitempty"`  // unix nanos when the hook process started
+	AgentHome string          `json:"agent_home,omitempty"` // $CODEX_HOME of the agent
+
+	// send
+	To        string          `json:"to,omitempty"`
+	Prompt    string          `json:"prompt,omitempty"`
+	WantReply *bool           `json:"want_reply,omitempty"`
+	Wait      bool            `json:"wait,omitempty"`
+	WaitS     int             `json:"wait_s,omitempty"`
+	Spawn     *protocol.Spawn `json:"spawn,omitempty"`
+	TTLS      int             `json:"ttl_s,omitempty"`
+
+	// await/status/reply/printed/delivered
+	ID   string `json:"id,omitempty"`
+	Text string `json:"text,omitempty"`
+
+	// set_name/forget/revoke/sessions
+	Name    string `json:"name,omitempty"`
+	Machine string `json:"machine,omitempty"`
+
+	// subscribe
+	Channel bool `json:"channel,omitempty"`
+}
+
+// MessageView is a message's status as returned to senders.
+type MessageView struct {
+	ID             string            `json:"id"`
+	Status         string            `json:"status"`
+	Done           bool              `json:"done"`
+	Reply          string            `json:"reply,omitempty"`
+	Failure        *protocol.Failure `json:"failure,omitempty"`
+	SpawnedAddress string            `json:"spawned_address,omitempty"`
+	To             string            `json:"to,omitempty"`
+}
+
+// InboxItem is a waiting message shown by peek_inbox.
+type InboxItem struct {
+	ID        string `json:"id"`
+	From      string `json:"from"`
+	Kind      string `json:"kind"`
+	Body      string `json:"body"`
+	CreatedAt string `json:"created_at"`
+}
+
+// Response is any socket response.
+type Response struct {
+	OK    bool   `json:"ok"`
+	Error string `json:"error,omitempty"`
+	Code  string `json:"code,omitempty"`
+
+	// session_event (Stop): a message for the hook to print as a block decision.
+	Block     string `json:"block,omitempty"`
+	BlockID   string `json:"block_id,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+
+	Message  *MessageView           `json:"message,omitempty"`
+	Sessions []protocol.SessionInfo `json:"sessions,omitempty"`
+	Inbox    []InboxItem            `json:"inbox,omitempty"`
+	Address  string                 `json:"address,omitempty"`
+	Login    string                 `json:"login,omitempty"`
+	Hub      string                 `json:"hub,omitempty"`
+	HubState string                 `json:"hub_state,omitempty"`
+	Devices  []Device               `json:"devices,omitempty"`
+	Info     map[string]any         `json:"info,omitempty"`
+}
+
+// Device is one of the user's devices (from the hub).
+type Device struct {
+	Machine  string `json:"machine"`
+	DeviceID string `json:"device_id"`
+	Online   bool   `json:"online"`
+	Current  bool   `json:"current"`
+}
+
+// Event is pushed on a subscription connection.
+type Event struct {
+	Op      string `json:"op"` // "deliver"
+	ID      string `json:"id"`
+	Content string `json:"content"`
+	Sender  string `json:"sender"`
+}
+
+// ErrNoDaemon means the socket could not be reached.
+var ErrNoDaemon = errors.New("intercom daemon is not running (start it with `intercom daemon` or `intercom setup`)")
+
+// Call performs one request/response round trip.
+func Call(req Request, timeout time.Duration) (*Response, error) {
+	conn, err := net.DialTimeout("unix", config.SocketPath(), 2*time.Second)
+	if err != nil {
+		return nil, ErrNoDaemon
+	}
+	defer conn.Close()
+	if timeout > 0 {
+		_ = conn.SetDeadline(time.Now().Add(timeout))
+	}
+	if err := json.NewEncoder(conn).Encode(req); err != nil {
+		return nil, err
+	}
+	r := bufio.NewReader(conn)
+	line, err := r.ReadBytes('\n')
+	if err != nil {
+		return nil, fmt.Errorf("daemon: %w", err)
+	}
+	var resp Response
+	if err := json.Unmarshal(line, &resp); err != nil {
+		return nil, err
+	}
+	return &resp, nil
+}
+
+// Subscription is a long-lived subscription connection.
+type Subscription struct {
+	conn net.Conn
+	r    *bufio.Reader
+	enc  *json.Encoder
+}
+
+// Subscribe opens a subscription for the given agent pid.
+func Subscribe(agentPID int, channel bool) (*Subscription, error) {
+	conn, err := net.DialTimeout("unix", config.SocketPath(), 2*time.Second)
+	if err != nil {
+		return nil, ErrNoDaemon
+	}
+	s := &Subscription{conn: conn, r: bufio.NewReader(conn), enc: json.NewEncoder(conn)}
+	if err := s.enc.Encode(Request{Op: OpSubscribe, Caller: Caller{AgentPID: agentPID}, Channel: channel}); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return s, nil
+}
+
+// Next blocks for the next event.
+func (s *Subscription) Next() (*Event, error) {
+	line, err := s.r.ReadBytes('\n')
+	if err != nil {
+		return nil, err
+	}
+	var ev Event
+	if err := json.Unmarshal(line, &ev); err != nil {
+		return nil, err
+	}
+	return &ev, nil
+}
+
+// Ack confirms a delivered event.
+func (s *Subscription) Ack(id string) error {
+	return s.enc.Encode(Request{Op: OpDelivered, ID: id})
+}
+
+// Close closes the subscription.
+func (s *Subscription) Close() error { return s.conn.Close() }
