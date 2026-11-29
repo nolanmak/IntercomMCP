@@ -80,7 +80,8 @@ icx status "$(echo "$r" | head -1)" 2>/dev/null | grep -q rejected_by_policy && 
 rm -f "$E2E/home/policy.toml"
 
 # 6. Dormant resume: end the Codex session, then message it (headless resume).
-tmux send-keys -t $S:codex C-c; sleep 1; tmux send-keys -t $S:codex C-c; sleep 12
+tmux kill-window -t $S:codex
+i=0; while [ $i -lt 40 ] && [ "$(session_state bravo)" != dormant ]; do sleep 1; i=$((i+1)); done
 st=$(session_state bravo); [ "$st" = dormant ] && ok "codex session went dormant" || bad "state after exit: $st"
 n=$(nonce DR); r=$(icx send bravo "Reply with exactly $n and nothing else." --wait --timeout 5m || true)
 echo "$r" | grep -q "$n" && ok "dormant resume ($n)" || bad "dormant resume: $r"

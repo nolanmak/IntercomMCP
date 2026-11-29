@@ -109,12 +109,12 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 			break
 		}
 		se.LastStartHook = req.HookTime
+		// The first turn start after a hand-over is that message's turn. Codex can
+		// fire UserPromptSubmit twice for one queued message, so a repeat is not
+		// treated as a new turn; interrupts end turns via the transcript tail
+		// (Claude), the Interrupt hook (Codex) or the watchdog.
 		if se.InFlight != "" {
-			if !se.TurnStarted {
-				se.TurnStarted = true
-			} else {
-				d.turnEnded(se, "")
-			}
+			se.TurnStarted = true
 		}
 		se.State = StateBusy
 		se.BusySince = now

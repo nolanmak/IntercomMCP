@@ -199,7 +199,7 @@ is in flight, fails that session's in-flight and inbox messages as defined in §
 | `SessionStart` (`source` = `resume`) | If the `session_id` is known: set live, `idle`, update `agent_pid`. Else register. |
 | `SessionStart` (`source` = `clear`) | A new `session_id` in the same process: register it under the old session's `name`; the old session goes `dormant` and is renamed `<name>-<first 8 hex of its id>` (names stay unique per device). |
 | `SessionStart` (`source` = `compact`) | No-op except refreshing `transcript_path`. |
-| `UserPromptSubmit` | Turn start: `busy`. If a message is in flight and `in_flight_turn_started` is false, this is that message's turn (our own hand-over submitted it): set the flag. If the flag is already true and no `TurnEnded` came between, a new turn began without the old one ending: `TurnEnded` with no text for the in-flight message, then treat this as a fresh turn. |
+| `UserPromptSubmit` | Turn start: `busy`. If a message is in flight, this is that message's turn (our own hand-over submitted it): set `in_flight_turn_started`. A repeat is ignored: Codex fires `UserPromptSubmit` twice for some queued messages. Interrupted turns end via the transcript tail (Claude), the `Interrupt` hook (Codex) or the watchdog. |
 | `Stop`, `StopFailure` | `TurnEnded` (§7.4) with the hook payload's last assistant message if present. `Stop` may also run the `stop-hook` adapter (§7.3). |
 | *(transcript)* | Esc interrupts fire no `Stop` (S5). While a Claude session is `busy`, the daemon tails `transcript_path` every 5 s and an interrupt marker newer than the turn start produces `TurnEnded` with no text. The tail does **not** treat `turn_duration` as a turn end: that entry is written after the `Stop` hook, so it would end the next turn a `stop-hook` delivery just started. |
 
@@ -321,7 +321,7 @@ time** from the session's current state, in this order:
 ### 7.4 Turn end and the watchdog
 
 `TurnEnded(session_id, text?)` producers: the `Stop`/`StopFailure` hooks (Codex equivalent per S3),
-the transcript tail (§6.4), a second turn start without a turn end (§6.4), restart reconciliation
+the transcript tail (§6.4), the Codex `Interrupt` hook, restart reconciliation
 (§6.6), and the exit of a daemon-started headless run (text = the run's result, §7.9). It clears
 `in_flight` and `in_flight_turn_started`, sets state `idle` (or `dormant` after a headless run), and
 runs reply capture (§7.5) for the in-flight message.

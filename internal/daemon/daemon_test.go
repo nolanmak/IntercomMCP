@@ -160,9 +160,13 @@ func TestOwnHandOverDoesNotEndItself(t *testing.T) {
 	if st := status(d, id); st.Status != protocol.StDelivered {
 		t.Fatalf("got %s", st.Status)
 	}
-	// A second turn start without a turn end ends the in-flight message without text.
+	// A repeated turn start (Codex does this for queued messages) keeps the message in flight.
 	event(t, d, "codex", "UserPromptSubmit", "bbbb2222", 0, nil)
-	if st := status(d, id); st.Status != protocol.StFailed || st.Failure.Reason != protocol.TurnEndedWithoutReply {
+	if st := status(d, id); st.Status != protocol.StDelivered {
+		t.Fatalf("got %+v", st)
+	}
+	event(t, d, "codex", "Stop", "bbbb2222", 0, map[string]any{"last_assistant_message": "answer"})
+	if st := status(d, id); st.Status != protocol.StReplied {
 		t.Fatalf("got %+v", st)
 	}
 }
