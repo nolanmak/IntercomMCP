@@ -16,7 +16,11 @@ The design is specified in [`docs/spec.md`](docs/spec.md); spike results that sh
 
 ## Install
 
-Download a release from the [releases page](https://github.com/nolanmak/IntercomMCP/releases) (macOS and Linux, amd64/arm64), or:
+```sh
+brew install --cask nolanmak/tap/intercom
+```
+
+or download a release from the [releases page](https://github.com/nolanmak/IntercomMCP/releases) (macOS and Linux, amd64/arm64), or:
 
 ```sh
 go install github.com/nolanmak/IntercomMCP/cmd/intercom@latest
