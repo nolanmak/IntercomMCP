@@ -1,6 +1,6 @@
 # IntercomMCP — Specification
 
-Status: **draft v0.3** (2026-11-28). This document is the source of truth. Coding agents build what is
+Status: **draft v0.4** (2026-11-28). This document is the source of truth. Coding agents build what is
 written here; anything not written here is a question, not a license to guess. Decisions are numbered
 (D1…) so code, issues and amendments can cite them.
 
@@ -204,10 +204,19 @@ is in flight, fails that session's in-flight and inbox messages as defined in §
 | *(transcript)* | Interrupts (Esc) may not fire `Stop` (S5 confirms). While a session is `busy`, the daemon tails `transcript_path` every 5 s; an interrupt marker or a completed assistant turn (exact markers per S5) produces `TurnEnded`. |
 | `SessionEnd` | `dormant` or `forgotten` per §6.3. |
 
-**Codex**: equivalent events from Codex's `hooks` feature. Exact event names, payload fields, and
-whether a turn-end event carries the final assistant text are Stage 0 spike **S3**. If Codex has no
-usable turn-end hook, the daemon watches the session's rollout/transcript file for turn completion
-instead (S3 records the file and the completion marker).
+**Codex** (S3): the same table applies, with Codex's events of the same names configured as
+`[[hooks.<Event>]]` tables in `~/.codex/config.toml`; payloads carry `session_id` (the thread id),
+`turn_id`, `transcript_path`, `cwd`, `last_assistant_message`, `stop_hook_active`. Codex has no
+`source` on `SessionStart` and no `StopFailure`; it has an `Interrupt` event, which produces
+`TurnEnded` with no text. Codex runs hooks only after the user trusts them once in the TUI ("Hooks need
+review" → trust); `setup` says so and `doctor` checks for intercom's `trusted_hash` entries.
+
+**Transcript markers** (S5, used by the transcript tail and restart reconciliation): Claude — a turn is
+complete at a `system` entry with `subtype: "turn_duration"`; an interrupt is a `user` entry whose text
+is `[Request interrupted by user]` (has `interruptedMessageId`). Codex — the rollout file
+`$CODEX_HOME/sessions/YYYY/MM/DD/rollout-*-<thread_id>.jsonl`; turn completion markers are read from
+its `event_msg` entries (implementation detail of the Codex transcript reader, tested against
+recorded fixtures).
 
 **Daemon-started runs** (resume and spawn) set `INTERCOM_RUN=<message id>` and
 `INTERCOM_SESSION_ID=<session_id>` in the child environment. Hook invocations that see `INTERCOM_RUN`
@@ -220,9 +229,10 @@ does **not** open a subscription (headless runs are never push targets).
 Both hooks and `intercom mcp` must resolve to the same `session_id`.
 
 1. If `INTERCOM_SESSION_ID` is set, use it.
-2. Else, if the agent exposes its session id to child processes (S4 checks Claude and Codex), use it.
-3. Else, walk up the process tree to the nearest ancestor that is the agent process (S4 records how to
-   recognise it for native, npm and Homebrew installs) and look up the session by `agent_pid`.
+2. Else, if `CLAUDE_CODE_SESSION_ID` is set (Claude exports it to hooks and MCP children, S4), use it.
+3. Else (Codex exports no session id), walk up the process tree to the nearest ancestor whose
+   executable basename is `claude` or `codex` (also matching `node …/claude`/`codex` script paths
+   for npm installs) and look up the live session by `agent_pid`.
 
 An MCP process that can't resolve a session still allows `send` and `await`; the sender is then the
 device's `cli` pseudo-session (§8.3). `reply`, `peek_inbox` and `set_name` return an error saying hooks
@@ -285,10 +295,10 @@ time** from the session's current state, in this order:
 
 | State | Adapter (first available) | Available when | Hand-over |
 |---|---|---|---|
-| `idle` | `claude-channel` | Claude session has an MCP subscription with `channel: true` | `deliver` event to the subscribed MCP process, which emits the channel notification carrying the wrapped message (§7.8); hand-over = the MCP's `delivered` ack |
-| `idle` | `codex-queue` | Codex session reachable via `codex queue` (S2) | `codex queue --thread <session_id> --message <wrapped>`; exit 0 = hand-over |
-| `idle` | `tmux` | `tmux` recorded, pane exists, pane's process tree contains `agent_pid` | `tmux -S <socket> load-buffer -` (wrapped text on stdin) then `paste-buffer -p -t <pane>` (bracketed paste, so newlines don't submit) then `send-keys -t <pane> Enter` |
-| `busy` (Claude) | `stop-hook` | always, for live Claude sessions | when that turn's `Stop` hook runs and the inbox is non-empty, the hook prints `{"decision":"block","reason":<wrapped message>}`; the session continues with it as its next input. Two-phase: the daemon *reserves* the message (10 s lease) and returns it to the hook; the hook writes it to stdout, flushes, then sends `{"op":"printed","id":…}`; only that confirmation commits the hand-over. A lease that expires unconfirmed returns the message to the inbox. (If the confirmation alone is lost, the message may be delivered twice; accepted, R6.) |
+| `idle` | `claude-channel` | Claude session has an MCP subscription with `channel: true` | `deliver` event to the subscribed MCP process, which emits `notifications/claude/channel` with `content` = the wrapped message and `meta` = `{msg_id, sender}` (§7.8); a push before the client's `notifications/initialized` is dropped by Claude (S1), so the MCP process holds `deliver` events until initialized; hand-over = the MCP's `delivered` ack |
+| `idle` | `codex-queue` | any live Codex session (S2: works for a normally launched TUI) | `codex queue --thread <session_id> --message <wrapped>`; exit 0 = hand-over |
+| `idle` | `tmux` | `tmux` recorded, pane exists, pane's process tree contains `agent_pid` | `tmux -S <socket> load-buffer -` (wrapped text on stdin) then `paste-buffer -p -t <pane>` (bracketed paste, so newlines don't submit) then, after 300 ms (a faster Enter is swallowed as part of the paste, S2), `send-keys -t <pane> Enter` |
+| `busy` | `stop-hook` | always, for live Claude and Codex sessions (both accept a `Stop` block decision, S3/S5) | when that turn's `Stop` hook runs and the inbox is non-empty, the hook prints `{"decision":"block","reason":<wrapped message>}`; the session continues with it as its next input. Two-phase: the daemon *reserves* the message (10 s lease) and returns it to the hook; the hook writes it to stdout, flushes, then sends `{"op":"printed","id":…}`; only that confirmation commits the hand-over. A lease that expires unconfirmed returns the message to the inbox. (If the confirmation alone is lost, the message may be delivered twice; accepted, R6.) |
 | `dormant` | `claude-resume` / `codex-resume` | policy `resume_dormant = true` and fewer than `max_headless` runs active | start headless run (§7.9); hand-over = process started |
 | spawn request | `claude-resume` / `codex-resume` in spawn mode | §7.9 | same |
 
@@ -304,8 +314,7 @@ time** from the session's current state, in this order:
   message stays in the inbox, the error is logged, and the next attempt happens on the next state
   change or after 30 s; after 3 failed attempts it fails with `adapter_error`.
 - An idle live Codex session with no `codex-queue` and no `tmux`, or an idle live Claude session with
-  no channel subscription and no `tmux`, can only receive via `stop-hook` (Claude) at its next turn
-  end. `intercom sessions` shows each session's currently available adapters so this is visible.
+  no channel subscription and no `tmux`, can only receive via `stop-hook` at its next turn end. `intercom sessions` shows each session's currently available adapters so this is visible.
 
 ### 7.4 Turn end and the watchdog
 
@@ -398,11 +407,15 @@ Reply with the intercom `reply` tool, or end your turn and your final message is
 - **Claude:** `claude -p --resume <session_id> --output-format json --permission-mode <mode>
   "<wrapped>"`; spawn uses `--session-id <new uuid>` instead of `--resume`. Reply text = the JSON
   `result` field; `is_error: true` or non-zero exit → `TurnEnded` with no text (→ failure per §7.5).
-- **Codex:** `codex exec resume <session_id> …` / `codex exec …` for spawn; exact flags, how the
-  final message is read (e.g. an output-last-message file), how the new thread id is learned, and the
-  mapping of `headless_permission_mode` to Codex sandbox/approval flags are spike **S2** results. A
-  spawned Codex session is registered under a provisional id `pending-<ulid>` and re-keyed to the
-  thread id once known.
+- **Codex:** resume = `codex exec resume <session_id> --skip-git-repo-check -o <tmpfile> <sandbox
+  flags> "<wrapped>"`; spawn = `codex exec --json --skip-git-repo-check -o <tmpfile> <sandbox flags>
+  "<wrapped>"`. Reply text = contents of `<tmpfile>`; non-zero exit or empty file → `TurnEnded` with
+  no text. A spawned Codex session is registered under a provisional id `pending-<ulid>` and re-keyed
+  when the first `--json` line `{"type":"thread.started","thread_id":…}` arrives.
+- `headless_permission_mode` mapping: `default` → Claude `--permission-mode default`, Codex
+  `-s read-only`; `edits` → Claude `--permission-mode acceptEdits`, Codex `-s workspace-write`;
+  `bypass` → Claude `--permission-mode bypassPermissions`, Codex
+  `--dangerously-bypass-approvals-and-sandbox`.
 - `headless_permission_mode` values are an explicit per-agent mapping table (filled from S2/S5); an
   unknown value refuses the run (`rejected_by_policy`), never falls back to a permissive mode.
 - Run in the session's `cwd` with env per §6.4. Policy: `headless_permission_mode` (default
@@ -445,8 +458,8 @@ Seen message ids (for dedup), the message log, stored replies and status: kept 1
 | `send` | `to`, `prompt`, `want_reply?` (default true), `wait?` (default true), `wait_s?`, `spawn?` | `{id, status, done, reply?, failure?, spawned_address?}` |
 | `await` | `id`, `wait_s?` | same shape |
 
-`wait_s` default 50, clamped to `[1, max_wait_s]` where `max_wait_s` is per agent and set from the
-MCP tool-call timeouts measured in S1/S2 (minus 10 s margin); until measured, 50.
+`wait_s` default 50, clamped to `[1, 600]`. Claude's MCP tool timeout is far above that; Codex's
+default is 60 s per server, so `setup` sets `tool_timeout_sec = 660` on the intercom server (S2).
 | `reply` | `text`, `message_id?` | `{ok}` |
 | `peek_inbox` | — | messages waiting for this session (read-only; does not deliver) |
 | `set_name` | `name` | `{address}` |
@@ -648,12 +661,13 @@ metadata for 7 days. The README says so and recommends self-hosting for sensitiv
   2. Install and start the daemon service (§6.1).
   3. Claude: add the hooks of §6.4 to `~/.claude/settings.json` and register `intercom mcp` as a
      user-scope MCP server (`claude mcp add --scope user`). Codex: hooks and `[mcp_servers.intercom]` in
-     `~/.codex/config.toml` (hook events per S3). intercom's hook entries are recognised by the command
+     `~/.codex/config.toml` (with `tool_timeout_sec = 660`), then tells the user to start Codex once
+     and choose "Trust all" for the new hooks (S3). intercom's hook entries are recognised by the command
      prefix `intercom hook`; other hooks are preserved.
-  4. Install launchers into `~/.local/bin`: `ic-claude` (runs `claude` with intercom's channel enabled,
-     flags per S1) and `ic-codex` (runs `codex` attached so `codex queue` reaches it, per S2). Plain
-     `claude` and `codex` are not wrapped; sessions started without the launchers still work via
-     `stop-hook`/`tmux`/resume, just without idle push.
+  4. Install the launcher `~/.local/bin/ic-claude`, which runs
+     `claude --dangerously-load-development-channels server:intercom "$@"` (S1; the user confirms a
+     one-time warning). Plain `claude` is not wrapped; Claude sessions started without it still work
+     via `stop-hook`/`tmux`/resume, just without idle push. Codex needs no launcher (S2).
   5. Write the embedded skill to `~/.claude/skills/intercom/SKILL.md` and to Codex's skills directory
      (path verified in Stage 3). Overwrites only files containing intercom's marker line.
 - **`intercom doctor`**: daemon running (and linger on Linux), hub reachable, signed in, hooks and MCP
@@ -730,11 +744,11 @@ and answering with `reply`; ignoring a message id already handled (R6); not send
 
 | # | Question | Blocks | Owner / trigger |
 |---|---|---|---|
-| O1 ★ | Claude channel push for our MCP server (S1) | `claude-channel`, `ic-claude` | Stage 0 |
-| O2 ★ | `codex queue` into an interactive TUI; Codex headless details (S2) | `codex-queue`, `codex-resume`, `ic-codex` | Stage 0 |
-| O3 ★ | Codex turn-end hook or transcript marker (S3) | Codex busy/idle, auto-reply, `stop-hook`-equivalent for Codex | Stage 0 |
-| O4 | Session-id discovery (S4) | §6.5 | Stage 0 |
-| O5 | Claude resume and hook behaviour in `-p` (S5) | §7.9, headless dedup | Stage 0 |
+| O1 | ~~Claude channel push (S1)~~ resolved: works, see docs/spikes.md | — | done |
+| O2 | ~~`codex queue` / Codex headless (S2)~~ resolved | — | done |
+| O3 | ~~Codex hooks (S3)~~ resolved: Claude-compatible hooks after one-time trust | — | done |
+| O4 | ~~Session-id discovery (S4)~~ resolved | — | done |
+| O5 | ~~Claude resume / `-p` hooks (S5)~~ resolved | — | done |
 | O6 | Official hub domain | default hub URL constant | Nolan, before Stage 3 |
 | O7 | Codex skills directory | §12 step 5 | Stage 3 |
 
@@ -742,6 +756,10 @@ and answering with `reply`; ignoring a message id already handled (R6); not send
 
 ## Changelog
 
+- v0.4 (2026-11-28): Stage 0 spike results (docs/spikes.md). Codex hooks and transcript markers
+  (§6.4); session join via `CLAUDE_CODE_SESSION_ID` / pid walk (§6.5); `codex-queue` needs no launcher,
+  tmux Enter delay (§7.3); Codex headless flags and permission-mode mapping (§7.9); `max_wait_s` 600
+  with Codex `tool_timeout_sec` (§8.1); `ic-codex` dropped, Codex hook trust step (§12); O1–O5 closed.
 - v0.3 (2026-11-28): resolved second fresh-eyes audit. Turn-start flag so our own hand-over doesn't
   end itself; transcript tail for interrupts; watchdog no longer changes session state; replies and
   spawns skip hub session resolution; sender outbox + hub re-ack (§7.10); hub stores status frames for

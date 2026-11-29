@@ -1,0 +1,75 @@
+# Stage 0 spike results (2026-11-28)
+
+Versions: Claude Code 2.1.332, Codex CLI 0.153–0.164 (TUI tested on 0.161). Scripts in `spikes/`.
+Run on the MacBook (model turns) and the Mac mini (plumbing; its Claude pool token had expired, so
+pushed turns there failed at the API, after the hooks had already proven the push).
+
+## S1 — Claude channel push: PASS
+
+- An MCP stdio server that declares `capabilities.experimental["claude/channel"] = {}` and sends
+  `{"method":"notifications/claude/channel","params":{"content":…,"meta":{…}}}` injects a turn into an
+  **idle** interactive session. The model answered `NONCE-4417`.
+- Launch: `claude --dangerously-load-development-channels server:<name>` (non-allowlisted servers need
+  this flag; `--channels` is allowlist-only). Two one-time confirmations appear: workspace trust and a
+  "Loading development channels" warning. The banner warns `no MCP server configured with that name`
+  when the server comes from `--mcp-config`, but delivery works anyway.
+- `meta` keys must be identifiers (letters/digits/underscore); they become attributes on a
+  `<channel>` tag.
+- **A notification sent before the client's `notifications/initialized` is silently dropped.** The
+  MCP server must queue pushes until initialized.
+- Pushed turns fire `UserPromptSubmit` and `Stop` like typed turns.
+- MCP tool-call timeout: Claude Code's default is far above 10 minutes, so `max_wait_s = 600` for
+  Claude.
+
+## S2 — Codex delivery: PASS (no launcher needed)
+
+- `codex queue --thread <thread_id> --message <text>` delivers into a **normally launched**
+  interactive Codex TUI. It prints `Queued message <id> for thread <thread>.` and exits within a
+  second. The queued turn fires `UserPromptSubmit` and `Stop`. No `ic-codex` launcher is needed.
+- Thread id = the hook payload's `session_id` (a UUIDv7). Codex does **not** export a session id to
+  child processes, so its MCP server joins by process tree.
+- Headless: `codex exec --json -s <sandbox> -o <file> "<prompt>"`; the first JSON line is
+  `{"type":"thread.started","thread_id":…}` (spawn learns the id there). Resume:
+  `codex exec resume <thread_id> -o <file> "<prompt>"`; `-o` writes the final assistant message.
+  `--skip-git-repo-check` is needed outside git repos.
+- MCP tool-call timeout: Codex's default per-server `tool_timeout_sec` is 60 s. `setup` sets
+  `tool_timeout_sec = 660` for the intercom server, so `max_wait_s = 600` for Codex too.
+
+## S3 — Codex hooks: PASS, with a trust step
+
+- Codex hooks use the same shape as Claude's: events `SessionStart`, `UserPromptSubmit`, `Stop`,
+  `Interrupt`, `SessionEnd` (plus tool/compact/subagent events); payload has `session_id`,
+  `turn_id`, `transcript_path`, `cwd`, `hook_event_name`, `stop_hook_active`,
+  `last_assistant_message`; `Stop` accepts `{"decision":"block","reason":…}`.
+- Configured in `config.toml` as `[[hooks.<Event>]]` with `[[hooks.<Event>.hooks]] type="command"`.
+- **Hooks don't run until trusted.** The TUI shows "Hooks need review" on first launch; choosing
+  "Trust all" writes `[hooks.state."<file>:<event>:<i>:<j>"] trusted_hash = "sha256:…"`. `setup`
+  must tell the user to launch Codex once and trust intercom's hooks; `doctor` checks for the
+  `trusted_hash` entries.
+- Transcript: `$CODEX_HOME/sessions/YYYY/MM/DD/rollout-<ts>-<thread_id>.jsonl`.
+
+## S4 — Session-id discovery: PASS
+
+- Claude: hooks **and** MCP children get `CLAUDE_CODE_SESSION_ID`; hooks also get `CLAUDE_PID`.
+  MCP servers' parent pid is the `claude` process. Use the env var.
+- Codex: no env var; the hook's parent pid and the MCP server's parent pid are the `codex` process.
+  Join by `agent_pid` (parent-pid walk to the nearest `codex`/`claude` process).
+
+## S5 — Claude resume, interrupts, Stop-hook delivery: PASS
+
+- `claude -p --resume <id> --output-format json` keeps the same `session_id` and remembers context.
+  JSON has `result`, `session_id`, `is_error`, `stop_reason`.
+- Hooks (`SessionStart`, `UserPromptSubmit`, `Stop`, `SessionEnd`) fire inside `-p` runs, so
+  `INTERCOM_RUN` suppression is required.
+- **Esc interrupt fires no `Stop` hook.** The transcript gets a `user` entry whose text is
+  `[Request interrupted by user]` with an `interruptedMessageId` field. A completed turn ends with a
+  `system` entry of `subtype: "turn_duration"` (after `stop_hook_summary`).
+- `Stop` hook printing `{"decision":"block","reason":"…"}` makes the session continue with the reason
+  as input; the next `Stop` has `stop_hook_active: true` and `last_assistant_message` = the answer
+  (`NONCE-9921`). A Stop-hook delivery does **not** fire `UserPromptSubmit`.
+
+## tmux notes
+
+- Sending text then Enter immediately: Codex's TUI treats the burst as a paste and swallows the Enter.
+  The adapter must wait ~300 ms after pasting before sending Enter.
+- tmux's server socket must be found from `$TMUX` (`<socket>,<pid>,<session>`), not assumed default.
