@@ -1,0 +1,1 @@
+{"t":"sessions_sync","full":true,"upsert":[{"login":"tester","machine":"legion","name":"jarvis","session_id":"s-j","agent":"codex","state":"idle","cwd":"/r","adapters":["codex-queue","stop-hook"],"last_activity":"2026-11-28T20:00:00Z","device_online":true}],"remove":["s-old"]}

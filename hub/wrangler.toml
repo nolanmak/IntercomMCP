@@ -1,0 +1,21 @@
+name = "intercom-hub"
+main = "src/index.ts"
+compatibility_date = "2026-11-01"
+
+[vars]
+GITHUB_CLIENT_ID = ""          # set to your GitHub OAuth App's client id (device flow enabled)
+ALLOWED_GITHUB_IDS = ""        # comma-separated numeric GitHub user ids; empty = open sign-up
+MIN_CLIENT_VERSION = "0.0.0"
+
+[[durable_objects.bindings]]
+name = "USER_HUB"
+class_name = "UserHub"
+
+[[durable_objects.bindings]]
+name = "DIRECTORY"
+class_name = "Directory"
+
+# SQLite-backed classes must be declared in the first migration (spec D5).
+[[migrations]]
+tag = "v1"
+new_sqlite_classes = ["UserHub", "Directory"]

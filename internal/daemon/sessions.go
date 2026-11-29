@@ -491,10 +491,11 @@ func (d *Daemon) handleForget(req sockapi.Request) *sockapi.Response {
 
 func (d *Daemon) handleReload() *sockapi.Response {
 	d.mu.Lock()
-	defer d.mu.Unlock()
 	if cfg, err := config.Load(); err == nil {
 		d.cfg = cfg
 	}
+	d.mu.Unlock()
+	go d.RestartTransport()
 	return &sockapi.Response{OK: true}
 }
 
