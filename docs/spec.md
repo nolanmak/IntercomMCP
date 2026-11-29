@@ -409,8 +409,8 @@ Reply with the intercom `reply` tool, or end your turn and your final message is
 - **Claude:** `claude -p --resume <session_id> --output-format json --permission-mode <mode>
   "<wrapped>"`; spawn uses `--session-id <new uuid>` instead of `--resume`. Reply text = the JSON
   `result` field; `is_error: true` or non-zero exit → `TurnEnded` with no text (→ failure per §7.5).
-- **Codex:** resume = `codex exec resume <session_id> --skip-git-repo-check -o <tmpfile> <sandbox
-  flags> "<wrapped>"`; spawn = `codex exec --json --skip-git-repo-check -o <tmpfile> <sandbox flags>
+- **Codex:** resume = `codex exec --json --skip-git-repo-check -o <tmpfile> <sandbox flags> resume
+  <session_id> "<wrapped>"` (exec-level flags go before `resume`, which rejects `-s`); spawn = `codex exec --json --skip-git-repo-check -o <tmpfile> <sandbox flags>
   "<wrapped>"`. Reply text = contents of `<tmpfile>`; non-zero exit or empty file → `TurnEnded` with
   no text. A spawned Codex session is registered under a provisional id `pending-<ulid>` and re-keyed
   when the first `--json` line `{"type":"thread.started","thread_id":…}` arrives.

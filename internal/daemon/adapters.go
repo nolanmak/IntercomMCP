@@ -141,12 +141,13 @@ func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) err
 		}
 		lastFile = f.Name()
 		f.Close()
-		args := []string{"exec"}
+		// exec-level flags must come before the `resume` subcommand, which
+		// rejects -s and friends.
+		args := []string{"exec", "--json", "--skip-git-repo-check", "-o", lastFile}
+		args = append(args, perm...)
 		if spawn == nil {
 			args = append(args, "resume", se.SessionID)
 		}
-		args = append(args, "--json", "--skip-git-repo-check", "-o", lastFile)
-		args = append(args, perm...)
 		args = append(args, text)
 		cmd = exec.Command(agentBin("codex"), args...)
 	default:
@@ -155,7 +156,8 @@ func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) err
 	cmd.Dir = se.Cwd
 	cmd.Env = append(agentEnv(se.AgentHome), "INTERCOM_RUN="+m.ID, "INTERCOM_SESSION_ID="+se.SessionID)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
-	var stdout bytes.Buffer
+	var stdout, stderr bytes.Buffer
+	cmd.Stderr = &stderr
 	stdoutPipe, err := cmd.StdoutPipe()
 	if err != nil {
 		return err
@@ -205,6 +207,9 @@ func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) err
 				text = strings.TrimSpace(string(b))
 			}
 			os.Remove(lastFile)
+		}
+		if text == "" {
+			d.logf("headless %s run for %s ended without text (err=%v): %s", se.Agent, sessionID, werr, trunc(strings.TrimSpace(stderr.String()), 500))
 		}
 		d.mu.Lock()
 		defer d.mu.Unlock()
