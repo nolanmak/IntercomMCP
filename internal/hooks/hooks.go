@@ -15,6 +15,7 @@ import (
 
 // Run handles one hook invocation and returns the process exit code (always 0).
 func Run(agent, event string, stdin io.Reader, stdout io.Writer) int {
+	started := time.Now().UnixNano()
 	payload, _ := io.ReadAll(io.LimitReader(stdin, 4<<20))
 	if !json.Valid(payload) {
 		payload = []byte("{}")
@@ -29,7 +30,7 @@ func Run(agent, event string, stdin io.Reader, stdout io.Writer) int {
 	}
 	req := sockapi.Request{
 		Op: sockapi.OpSessionEvent, Caller: caller, Agent: agent, Event: event, Payload: payload,
-		Tmux: os.Getenv("TMUX"), TmuxPan: os.Getenv("TMUX_PANE"), AgentHome: os.Getenv("CODEX_HOME"),
+		Tmux: os.Getenv("TMUX"), TmuxPan: os.Getenv("TMUX_PANE"), AgentHome: os.Getenv("CODEX_HOME"), HookTime: started,
 	}
 	resp, err := sockapi.Call(req, 2*time.Second)
 	if err != nil || resp == nil || resp.Block == "" {

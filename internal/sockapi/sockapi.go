@@ -56,6 +56,7 @@ type Request struct {
 	Payload   json.RawMessage `json:"payload,omitempty"`
 	Tmux      string          `json:"tmux,omitempty"`       // $TMUX
 	TmuxPan   string          `json:"tmux_pane,omitempty"`  // $TMUX_PANE
+	HookTime  int64           `json:"hook_time,omitempty"`  // unix nanos when the hook process started
 	AgentHome string          `json:"agent_home,omitempty"` // $CODEX_HOME of the agent
 
 	// send

@@ -49,6 +49,12 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 	now := d.now().Unix()
 	se := d.sessions[p.SessionID]
 	pid := req.Caller.AgentPID
+	if se != nil {
+		d.logf("event %s %s session=%s state=%s in_flight=%s turn_started=%v hook_time=%d text=%q",
+			req.Agent, req.Event, se.Name, se.State, se.InFlight, se.TurnStarted, req.HookTime, trunc(p.LastAssistantMessage, 40))
+	} else {
+		d.logf("event %s %s new session %s", req.Agent, req.Event, p.SessionID)
+	}
 
 	switch req.Event {
 	case "SessionStart":
@@ -96,6 +102,13 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 		}
 	case "UserPromptSubmit":
 		se = d.ensure(se, req, p)
+		// Hooks run as separate processes and can arrive out of order under
+		// load; a turn start older than the last applied turn end is stale.
+		if req.HookTime > 0 && req.HookTime < se.LastEndHook {
+			d.logf("session %s: ignoring stale UserPromptSubmit", se.Name)
+			break
+		}
+		se.LastStartHook = req.HookTime
 		if se.InFlight != "" {
 			if !se.TurnStarted {
 				se.TurnStarted = true
@@ -108,6 +121,18 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 		se.AgentPID = orInt(pid, se.AgentPID)
 	case "Stop", "StopFailure", "Interrupt":
 		se = d.ensure(se, req, p)
+		if req.HookTime > 0 && req.HookTime < se.LastStartHook {
+			// A turn end from before the latest turn start: the newer turn is
+			// still running. Use its text only for a message handed over earlier.
+			if se.InFlight != "" && req.HookTime/1e9 >= se.InFlightSince-1 && req.Event == "Stop" {
+				d.turnEnded(se, p.LastAssistantMessage)
+			}
+			d.logf("session %s: stale %s ignored for state", se.Name, req.Event)
+			break
+		}
+		if req.HookTime > se.LastEndHook {
+			se.LastEndHook = req.HookTime
+		}
 		text := p.LastAssistantMessage
 		if req.Event != "Stop" {
 			text = ""
@@ -668,4 +693,11 @@ func parseTmux(env string) string {
 		return env[:i]
 	}
 	return env
+}
+
+func trunc(s string, n int) string {
+	if len(s) > n {
+		return s[:n] + "…"
+	}
+	return s
 }

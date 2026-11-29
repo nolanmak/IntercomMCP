@@ -47,6 +47,8 @@ type Session struct {
 	InFlightSince  int64  `json:"in_flight_since,omitempty"`
 	TurnStarted    bool   `json:"in_flight_turn_started,omitempty"`
 	BusySince      int64  `json:"busy_since,omitempty"`
+	LastStartHook  int64  `json:"last_start_hook,omitempty"` // hook_time of the latest turn start applied
+	LastEndHook    int64  `json:"last_end_hook,omitempty"`   // hook_time of the latest turn end applied
 	HandlingHops   int    `json:"handling_hops"`
 	HandlingThread string `json:"handling_thread,omitempty"`
 	LastActivity   int64  `json:"last_activity"`
@@ -198,7 +200,7 @@ func (d *Daemon) loop() {
 		if n%5 == 0 {
 			d.tailTranscripts()
 		}
-		if n%30 == 0 {
+		if n%5 == 0 {
 			d.checkLiveness()
 		}
 		d.maintain()

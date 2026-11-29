@@ -330,3 +330,29 @@ func TestReplyTruncation(t *testing.T) {
 		t.Fatalf("reply len %d", len(st.Reply))
 	}
 }
+
+func TestOutOfOrderHooks(t *testing.T) {
+	d, _ := setup2(t)
+	ev := func(name string, ht int64) {
+		b, _ := json.Marshal(map[string]any{"session_id": "bbbb2222", "last_assistant_message": "x"})
+		d.handle(sockapi.Request{Op: sockapi.OpSessionEvent, Agent: "codex", Event: name, Payload: b, HookTime: ht})
+	}
+	// Turn 1: Stop's hook arrives before the (earlier-started) UserPromptSubmit hook.
+	ev("Stop", 200)
+	ev("UserPromptSubmit", 100)
+	d.mu.Lock()
+	st := d.sessions["bbbb2222"].State
+	d.mu.Unlock()
+	if st != StateIdle {
+		t.Fatalf("stale UserPromptSubmit must not leave the session busy, got %s", st)
+	}
+	// Turn 2 in order.
+	ev("UserPromptSubmit", 300)
+	ev("Stop", 400)
+	d.mu.Lock()
+	st = d.sessions["bbbb2222"].State
+	d.mu.Unlock()
+	if st != StateIdle {
+		t.Fatalf("got %s", st)
+	}
+}

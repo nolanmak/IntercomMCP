@@ -338,6 +338,7 @@ func (d *Daemon) adapterFailed(m *Msg, err error) {
 
 // handOver commits a delivery (§7.3): set the in-flight slot and state in one step.
 func (d *Daemon) handOver(se *Session, m *Msg, turnStarted bool) {
+	d.logf("hand-over %s -> %s (turn_started=%v)", m.ID, se.Name, turnStarted)
 	now := d.now().Unix()
 	se.InFlight, se.InFlightSince, se.TurnStarted = m.ID, now, turnStarted
 	se.HandlingHops, se.HandlingThread = m.Env.Hops, m.Thread
@@ -360,6 +361,7 @@ func (d *Daemon) handOver(se *Session, m *Msg, turnStarted bool) {
 
 // turnEnded handles the end of the turn handling the in-flight message (§7.4–7.5).
 func (d *Daemon) turnEnded(se *Session, text string) {
+	d.logf("turn ended %s in_flight=%s text=%q", se.Name, se.InFlight, trunc(text, 40))
 	id := se.InFlight
 	se.InFlight, se.TurnStarted, se.InFlightSince = "", false, 0
 	_ = d.st.saveSession(se)
