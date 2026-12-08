@@ -201,7 +201,7 @@ daemon reconciles missed events on restart (§6.6).
 ### 6.3 Sessions
 
 Session record: `session_id` (primary key), `agent` (`claude`|`codex`|`gemini`|`opencode`), `name`, `cwd`, `origin`
-(`interactive`|`spawned`), `visible` (bool, §7.9), `spawn_token` (visible spawns: random, unique,
+(`interactive`|`spawned`), `visible` (bool, §7.9), `tmux_name` (visible spawns, §7.9), `spawn_token` (visible spawns: random, unique,
 kept for the session's life, stored in `state.db`), `spawn_deadline` (visible spawns: unix time by which
 the agent must join, stored in `state.db`), `tmux_pane_pid` (visible spawns), `state`, `agent_pid` (null when dormant), `channel_capable` (bool, from the
 MCP subscription), `tmux` (`{socket, pane}` or null), `transcript_path`, `in_flight` (message id or
@@ -229,7 +229,9 @@ it first, then apply the event. §6.5 step 0 runs before this rule: a hook that 
 joins it and never registers a new session.
 
 **Re-key** (one definition, used by Codex headless spawns and by visible-spawn joins). It moves the
-record's primary key, the inbox `party` rows and the `headless` run entry to the new id, and sends the
+record's primary key, every message row whose `party` is the old id (inbound and outbound, so a
+reply to a prompt sent before the join still reaches the session), and the `headless` run entry to
+the new id, and sends the
 hub a sync with the old id removed. It keeps `name`, `in_flight` and its fields, `tmux`, `visible`,
 `origin` and `spawn_token`. If a re-key's new id already has a record, that other record first goes through
 `forgotten` (failing its messages per §7.6 with `session_gone`, releasing its name). If that record
@@ -582,7 +584,11 @@ Interactive permission mapping (D23; filled in by S6/S7, and a blank cell means 
 Steps:
 1. **Register**, in one transaction:
    - Create the session with `origin: spawned`, `visible: true` and state `starting`. Its name follows
-     §5. It gets a new `spawn_token` and `spawn_deadline` = now + 60 s.
+     §5. It gets a new `spawn_token`, `spawn_deadline` = now + 60 s and `tmux_name` =
+     `ic-<name>-<first 8 hex of spawn_token>`.
+   - `tmux_name` is stored before launch. It is the spawn's durable launch identity:
+     `tmux -L intercom has-session -t =<tmux_name>` finds the pane even if the daemon stopped before
+     step 2 stored the pane ids, so deadline, restart and `forget` cleanup always have a target.
    - `session_id` = a new UUID for Claude and Gemini (passed as `--session-id`), else a provisional
      `pending-<ulid>`.
    - Reserve the slot: `in_flight` = this message, `in_flight_since` = now, and
@@ -591,9 +597,9 @@ Steps:
 
    Emits `session.spawned`.
 2. **Launch.** The command is an argv, never a shell string built from message text. The run, with
-   tmux name `ic-<name>-<first 4 hex of spawn_token>`:
+   stored `tmux_name`:
 
-   `tmux -L intercom new-session -d -P -F '#{socket_path} #{pane_id} #{pane_pid}' -s <tmux name> -c <realpath cwd> -- /bin/sh -c 'p=$(cat "$1"); rm -f "$1"; shift; exec "$@" "$p"' sh <prompt file> /usr/bin/env -u INTERCOM_RUN -u INTERCOM_SESSION_ID INTERCOM_SPAWN=<token> PATH=<daemon PATH> [CODEX_HOME=…] <absolute agent bin> <agent args>`
+   `tmux -L intercom new-session -d -P -F '#{socket_path} #{pane_id} #{pane_pid}' -s <tmux_name> -c <realpath cwd> -- /bin/sh -c 'p=$(cat "$1"); rm -f "$1"; shift; exec "$@" "$p"' sh <prompt file> /usr/bin/env -u INTERCOM_RUN -u INTERCOM_SESSION_ID INTERCOM_SPAWN=<token> PATH=<daemon PATH> [CODEX_HOME=…] <absolute agent bin> <agent args>`
 
    - The `-L intercom` server is started with `remain-on-exit on`, so a pane whose agent exits at
      once is kept for step 4 to capture and kill.
@@ -607,6 +613,9 @@ Steps:
    - Store `tmux_socket`, `tmux_pane` and `tmux_pane_pid` from the `-P` output.
    - If `new-session` fails: fail the message with `spawn_failed` (detail = tmux's error), then the
      session goes `forgotten`.
+   - If the session is no longer `starting` when `new-session` returns (a `forget` ran meanwhile),
+     the daemon kills the session it just created. A completed `forget` therefore never leaves a
+     pane behind.
 3. **Join.** The agent's first hook (or the pane-pid match) joins the session (§6.5 step 0). That is
    the hand-over: `delivered`, state `busy`, `msg.received`. From then on the turn ends normally, and
    `TurnEnded` and the reply follow §7.4–7.5.
@@ -623,14 +632,17 @@ Steps:
    with `session_gone`.
 5. **After the join** it is an ordinary live session. Later messages go through the normal adapters
    (§7.3). The human can `intercom attach` and type into it. It ends like any interactive session
-   (the agent exits → `SessionEnd` → `dormant` per §6.3, which clears `visible`). A dormant former
+   (the agent exits → `SessionEnd` → `dormant` per §6.3, which clears `visible`). Because of
+   `remain-on-exit`, the pane outlives the agent, so the daemon kills the tmux session before it
+   clears the tmux fields, on every exit from the live states and not only on `forget`. A dormant former
    visible session is resumed headless like any other, and that run counts toward `max_headless`.
    - `intercom forget` on a visible session (`starting`, `idle` or `busy`) does three things in
      order:
-     1. Read its `tmux_socket` and `tmux_pane`.
+     1. Read its `tmux_socket`, `tmux_pane` and `tmux_name`.
      2. The session goes `forgotten`. That fails its messages per §7.6 and clears the tmux fields.
-     3. `tmux -S <socket> kill-session -t <pane>` runs with the values read in step 1. A failed
-        kill is logged.
+     3. `tmux -S <socket> kill-session -t <pane>` runs with the values read in step 1. If the pane
+        ids were not stored yet, `tmux -L intercom kill-session -t =<tmux_name>` runs instead. A
+        failed kill is logged.
    - Nothing ends it on a timer.
 - **Daemon restart** (§6.6): for each `starting` session, the daemon first checks whether the agent
   ran while it was down. Hooks that fired then were lost (they give up after 2 s):
@@ -638,8 +650,12 @@ Steps:
     an agent process is in the pane's process tree. The daemon then joins it (§6.5 step 0, with the
     agent's pid). The hand-over is now. The turn may already be running or finished, and §6.6
     transcript reconciliation then produces its `TurnEnded`.
-  - **Codex (provisional id):** no join is possible without the thread id, so it waits for the next
-    hook up to the deadline.
+  - **Codex (provisional id):** the daemon scans `$CODEX_HOME/sessions/` for rollout files created
+    after the registration time whose first user message contains this message's `id="msg_…"`
+    (§7.8 wrapper). One match gives the thread id. With it the daemon joins the session, and §6.6
+    transcript reconciliation recovers a turn that already finished. With no match, it waits for
+    the next hook up to the deadline. The same message-id match is used for Claude and Gemini
+    transcripts.
 
   A session that has not joined by `spawn_deadline`, or whose pane is gone, is handled as in step 4.
   Its deadline is extended by 60 s from daemon start if it would otherwise expire within the first
@@ -797,8 +813,11 @@ hook <agent> <event> | watch [--session REF] [--thread ID] [--no-backfill] [--js
   - `--json` prints every frame raw, one per line.
 - `watch` connection handling:
   - Connect or socket errors: `watch` says so and retries every 2 s until Ctrl-C.
-  - On each reconnect it resends its filters with `after_seq` = the last `seq` it printed, and
-    `boot_id` from the last hello. A changed `boot_id` prints `-- daemon restarted --`.
+  - On each reconnect it resends its filters with `after_seq` = its watermark, and `boot_id` from
+    the last hello. The watermark is the highest `seq` such that every event received up to that
+    `seq` has been printed. Buffered `run.text` waiting to be joined holds it back. Backfill events
+    at or below a `seq` already printed are skipped. A changed `boot_id` prints
+    `-- daemon restarted --`.
   - `--no-backfill` applies only to the first connect.
   - An error response (bad `--session`) exits 1 and is not retried.
 - `attach <session>` resolves the session (§5, this device). It exits 1 with the reason if the
