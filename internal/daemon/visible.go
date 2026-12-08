@@ -44,6 +44,7 @@ type tmuxLaunch struct {
 	cwd    string
 	argv   []string // the agent command, run after the prompt-file wrapper
 	prompt string
+	env    []string // secrets (model key): written to a 0600 file the wrapper sources, never argv
 }
 
 // tmuxRunner drives the dedicated `tmux -L intercom` server (replaceable in tests).
@@ -109,7 +110,14 @@ func (d *Daemon) acceptVisible(env *protocol.Envelope, viaHub bool) *protocol.Fa
 	if profile(sp.Agent).spawnIDKnown {
 		id = newUUID()
 	}
+	var modelEnv, modelArgs []string
+	if sp.Model != "" {
+		m, _ := resolveModel(sp.Model)
+		modelEnv, _ = m.env(sp.Agent)
+		modelArgs = m.args(sp.Agent)
+	}
 	se := d.register(sp.Agent, id, cwd, "spawned")
+	se.Model = sp.Model
 	now := d.now()
 	se.State, se.Visible = StateStarting, true
 	se.SpawnToken = randomHex(16)
@@ -136,8 +144,8 @@ func (d *Daemon) acceptVisible(env *protocol.Envelope, viaHub bool) *protocol.Fa
 	if profile(sp.Agent).spawnIDKnown {
 		argv = append(argv, "--session-id", se.SessionID)
 	}
-	argv = append(argv, flags...)
-	socket, pane, panePID, err := d.tmux.launch(tmuxLaunch{name: se.TmuxName, cwd: cwd, argv: argv, prompt: protocol.Wrap(&m.Env)})
+	argv = append(append(argv, modelArgs...), flags...)
+	socket, pane, panePID, err := d.tmux.launch(tmuxLaunch{name: se.TmuxName, cwd: cwd, argv: argv, prompt: protocol.Wrap(&m.Env), env: modelEnv})
 	if err != nil {
 		d.failIn(m, protocol.SpawnFailed, "tmux: "+err.Error())
 		se.InFlight = ""
@@ -385,7 +393,9 @@ func (realTmux) available() error {
 	return nil
 }
 
-const promptWrapper = `p=$(cat "$1"); rm -f "$1"; shift; exec "$@" "$p"`
+// promptWrapper reads the prompt file ($1) and an env file ($2, sourced if
+// non-empty: model keys), deletes both, then execs the agent with the prompt.
+const promptWrapper = `p=$(cat "$1"); rm -f "$1"; e=$2; shift 2; if [ -s "$e" ]; then set -a; . "$e"; set +a; fi; rm -f "$e"; exec "$@" "$p"`
 
 func (realTmux) launch(l tmuxLaunch) (string, string, int, error) {
 	f, err := os.CreateTemp("", "intercom-prompt-*")
@@ -395,11 +405,23 @@ func (realTmux) launch(l tmuxLaunch) (string, string, int, error) {
 	_ = f.Chmod(0o600)
 	_, _ = f.WriteString(l.prompt)
 	f.Close()
+	ef, err := os.CreateTemp("", "intercom-env-*")
+	if err != nil {
+		os.Remove(f.Name())
+		return "", "", 0, err
+	}
+	_ = ef.Chmod(0o600)
+	for _, kv := range l.env {
+		k, v, _ := strings.Cut(kv, "=")
+		_, _ = fmt.Fprintf(ef, "%s='%s'\n", k, strings.ReplaceAll(v, "'", `'\''`))
+	}
+	ef.Close()
 	args := []string{"-L", "intercom", "-f", tmuxConf(), "new-session", "-d", "-P", "-F", "#{socket_path} #{pane_id} #{pane_pid}",
-		"-s", l.name, "-x", "200", "-y", "50", "-c", l.cwd, "--", "/bin/sh", "-c", promptWrapper, "sh", f.Name()}
+		"-s", l.name, "-x", "200", "-y", "50", "-c", l.cwd, "--", "/bin/sh", "-c", promptWrapper, "sh", f.Name(), ef.Name()}
 	out, err := exec.Command("tmux", append(args, l.argv...)...).CombinedOutput()
 	if err != nil {
 		os.Remove(f.Name())
+		os.Remove(ef.Name())
 		return "", "", 0, fmt.Errorf("%v: %s", err, strings.TrimSpace(string(out)))
 	}
 	fields := strings.Fields(string(out))

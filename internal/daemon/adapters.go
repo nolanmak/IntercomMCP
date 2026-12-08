@@ -145,7 +145,7 @@ func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) err
 	}
 	cmd := h.cmd
 	cmd.Dir = se.Cwd
-	cmd.Env = append(agentEnv(se.AgentHome), "INTERCOM_RUN="+m.ID, "INTERCOM_SESSION_ID="+se.SessionID)
+	cmd.Env = append(append(agentEnv(se.AgentHome), h.env...), "INTERCOM_RUN="+m.ID, "INTERCOM_SESSION_ID="+se.SessionID)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var stdout, stderr bytes.Buffer
 	cmd.Stderr = &stderr

@@ -38,7 +38,7 @@ const usage = `intercom — let Claude Code and Codex sessions message each othe
 Usage:
   intercom sessions [--machine M] [--json]   list sessions you can message
   intercom send <to> <prompt|-> [--wait] [--timeout 30m] [--no-reply] [--ttl 24h]
-               [--spawn-agent claude|codex|gemini|opencode --spawn-cwd DIR [--visible]]
+               [--spawn-agent claude|codex|gemini|opencode --spawn-cwd DIR [--visible] [--spawn-model glm]]
   intercom status <id>                        message status and reply
   intercom inbox [<session>]                  messages waiting for a session
   intercom name <new>                         rename the current session
@@ -268,11 +268,12 @@ func cmdSend(args []string) int {
 	spawnAgent := fs.String("spawn-agent", "", "")
 	spawnCwd := fs.String("spawn-cwd", "", "")
 	visible := fs.Bool("visible", false, "")
+	model := fs.String("spawn-model", "", "")
 	if fs.Parse(reorder(args, map[string]bool{"wait": true, "no-reply": true, "visible": true})) != nil {
 		return 2
 	}
-	if (*spawnAgent == "") != (*spawnCwd == "") || (*visible && *spawnAgent == "") {
-		fmt.Fprintln(os.Stderr, "--spawn-agent and --spawn-cwd go together; --visible needs both")
+	if (*spawnAgent == "") != (*spawnCwd == "") || ((*visible || *model != "") && *spawnAgent == "") {
+		fmt.Fprintln(os.Stderr, "--spawn-agent and --spawn-cwd go together; --visible and --spawn-model need both")
 		return 2
 	}
 	if fs.NArg() < 2 && !(fs.NArg() == 1 && *spawnAgent != "") {
@@ -290,7 +291,7 @@ func cmdSend(args []string) int {
 	want := !*noReply
 	req := sockapi.Request{Op: sockapi.OpSend, Caller: callerFromEnv(), To: to, Prompt: prompt, WantReply: &want, TTLS: int(ttl.Seconds())}
 	if *spawnAgent != "" {
-		req.Spawn = &protocol.Spawn{Agent: *spawnAgent, Cwd: *spawnCwd, Visible: *visible}
+		req.Spawn = &protocol.Spawn{Agent: *spawnAgent, Cwd: *spawnCwd, Visible: *visible, Model: *model}
 	}
 	resp, err := sockapi.Call(req, 30*time.Second)
 	if err != nil {

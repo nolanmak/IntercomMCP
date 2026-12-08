@@ -71,6 +71,10 @@ export interface Spawn {
    * Start the agent interactively in tmux (spec 7.9). Same-device only (D24). Absent means false.
    */
   visible?: boolean;
+  /**
+   * Run a codex or claude spawn on another model backend, e.g. glm (spec 7.9). Absent means the agent's default.
+   */
+  model?: string;
   [k: string]: unknown;
 }
 export interface Failure {

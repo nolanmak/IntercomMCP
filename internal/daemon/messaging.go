@@ -184,6 +184,11 @@ func (d *Daemon) acceptInbound(env *protocol.Envelope, viaHub bool) *protocol.Fa
 	}
 	pol := d.pol.Get()
 	var se *Session
+	if env.Spawn != nil && env.Spawn.Model != "" {
+		if f := checkModel(env.Spawn); f != nil {
+			return f
+		}
+	}
 	if env.Spawn != nil && env.Spawn.Visible {
 		return d.acceptVisible(env, viaHub)
 	}
@@ -204,6 +209,7 @@ func (d *Daemon) acceptInbound(env *protocol.Envelope, viaHub bool) *protocol.Fa
 		}
 		se = d.register(env.Spawn.Agent, id, cwd, "spawned")
 		se.State = StateDormant
+		se.Model = env.Spawn.Model
 		_ = d.st.saveSession(se)
 		d.emitFor(se, sockapi.WatchEvent{Kind: "session.spawned", MsgID: env.ID, Thread: env.Thread, Peer: env.From.FullAddress(), Detail: "headless"})
 	} else {
