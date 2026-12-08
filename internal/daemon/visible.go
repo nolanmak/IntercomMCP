@@ -127,8 +127,10 @@ func (d *Daemon) acceptVisible(env *protocol.Envelope, viaHub bool) *protocol.Fa
 
 	argv := []string{"/usr/bin/env", "-u", "INTERCOM_RUN", "-u", "INTERCOM_SESSION_ID",
 		"INTERCOM_SPAWN=" + se.SpawnToken, "PATH=" + os.Getenv("PATH")}
-	if h := os.Getenv("INTERCOM_HOME"); h != "" {
-		argv = append(argv, "INTERCOM_HOME="+h)
+	for _, k := range []string{"INTERCOM_HOME", "CODEX_HOME"} {
+		if v := os.Getenv(k); v != "" {
+			argv = append(argv, k+"="+v)
+		}
 	}
 	argv = append(argv, bin)
 	if profile(sp.Agent).spawnIDKnown {
