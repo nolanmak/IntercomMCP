@@ -34,3 +34,23 @@ func TestAttachPlan(t *testing.T) {
 		t.Errorf("dead pane: %+v", p)
 	}
 }
+
+func TestAutoUpdateCommand(t *testing.T) {
+	t.Setenv("INTERCOM_HOME", t.TempDir())
+	for _, c := range []struct {
+		args []string
+		code int
+	}{{[]string{"status"}, 0}, {[]string{"off"}, 0}, {[]string{"on"}, 0}, {[]string{"maybe"}, 2}} {
+		if got := cmdAutoUpdate(c.args); got != c.code {
+			t.Errorf("%v: exit %d want %d", c.args, got, c.code)
+		}
+	}
+	cmdAutoUpdate([]string{"off"})
+	if skipScheduled() != true {
+		t.Fatal("a scheduled run must be skipped when auto-update is off")
+	}
+	cmdAutoUpdate([]string{"on"})
+	if skipScheduled() {
+		t.Fatal("on by default and after `on`")
+	}
+}

@@ -50,7 +50,16 @@ type Config struct {
 	DeviceID string `toml:"device_id"`
 	UserID   int64  `toml:"user_id"`
 	Login    string `toml:"login"`
+	// AutoUpdate: nil (unset) means on.
+	AutoUpdate *bool `toml:"auto_update,omitempty"`
 }
+
+// AutoUpdateEnabled reports whether the scheduled `intercom update` may
+// install releases. On unless turned off.
+func (c *Config) AutoUpdateEnabled() bool { return c.AutoUpdate == nil || *c.AutoUpdate }
+
+// SetAutoUpdate turns auto-update on or off.
+func (c *Config) SetAutoUpdate(on bool) { c.AutoUpdate = &on }
 
 // Load reads config.toml. A missing file yields defaults (machine from hostname).
 func Load() (*Config, error) {

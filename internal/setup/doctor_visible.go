@@ -10,6 +10,7 @@ import (
 	"strconv"
 	"strings"
 
+	"github.com/nolanmak/IntercomMCP/internal/config"
 	"github.com/nolanmak/IntercomMCP/internal/daemon"
 	"github.com/nolanmak/IntercomMCP/internal/policy"
 )
@@ -64,6 +65,10 @@ func visibleChecks(pol *policy.Policy, tmuxV string, claudeJSON []byte, visibleN
 		add("info", "max_visible = %d (%d visible now)", pol.MaxVisible, visibleNow)
 	}
 	yn := map[bool]string{true: "yes", false: "no"}
+	if c, err := config.Load(); err == nil {
+		state := map[bool]string{true: "on", false: "off"}[c.AutoUpdateEnabled()]
+		add("info", "auto-update %s (`intercom auto-update on|off`)", state)
+	}
 	caps := daemon.AgentCapabilities()
 	for _, a := range daemon.AgentNames() {
 		c := caps[a]

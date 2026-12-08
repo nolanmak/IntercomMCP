@@ -54,6 +54,7 @@ Usage:
   intercom mcp [--agent claude|codex|gemini|opencode]  stdio MCP server (registered by setup)
   intercom hook <claude|codex> <event>        agent hook handler (registered by setup)
   intercom update [--check]                   install the latest release (setup runs this every 10 min)
+  intercom auto-update [on|off|status]        toggle automatic updates (on by default)
   intercom version
 `
 
@@ -96,6 +97,8 @@ func Main(args []string) int {
 		return cmdAttach(rest)
 	case "update":
 		return cmdUpdate(rest)
+	case "auto-update":
+		return cmdAutoUpdate(rest)
 	case "send":
 		return cmdSend(rest)
 	case "status":
