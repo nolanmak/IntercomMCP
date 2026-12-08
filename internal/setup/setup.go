@@ -76,6 +76,7 @@ func Setup(args []string, login func([]string) int) int {
 	dry := fs.Bool("dry-run", false, "print what would change")
 	local := fs.Bool("local", false, "skip hub sign-in (single-device use)")
 	noService := fs.Bool("no-service", false, "don't install the background service")
+	noAutoUpdate := fs.Bool("no-auto-update", false, "don't install the auto-update job")
 	if fs.Parse(args) != nil {
 		return 2
 	}
@@ -101,8 +102,14 @@ func Setup(args []string, login func([]string) int) int {
 		switch runtime.GOOS {
 		case "darwin":
 			step("install launchd agent "+launchdLabel, func() error { return installLaunchd(bin) })
+			if !*noAutoUpdate {
+				step("install launchd agent "+updateLabel+" (checks GitHub releases every 10 minutes)", func() error { return installUpdateLaunchd(bin) })
+			}
 		case "linux":
 			step("install systemd user service intercom.service (with lingering)", func() error { return installSystemd(bin) })
+			if !*noAutoUpdate {
+				step("install systemd timer intercom-update.timer (every 10 minutes)", func() error { return installUpdateSystemd(bin) })
+			}
 		default:
 			fmt.Println("skip: no service manager support on", runtime.GOOS)
 		}

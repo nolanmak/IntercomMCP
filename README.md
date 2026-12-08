@@ -36,6 +36,8 @@ intercom setup --local  # same, single machine, no hub
 intercom doctor         # check everything
 ```
 
+**Auto-update.** `setup` also installs a job (a LaunchAgent on macOS, a systemd timer on Linux) that runs `intercom update` every 10 minutes: when a newer GitHub release exists it downloads the build for this machine, checks it against the release's `checksums.txt`, replaces the binary and restarts the daemon. Every merge to `main` that changes code is released automatically, so all your machines follow `main` within about 10 minutes. `intercom update --check` shows what it would do; `setup --no-auto-update` skips the job. The checksum guards against a corrupted download, not a malicious release: anyone who can merge to `main` can ship code to every machine running it.
+
 `setup` edits `~/.claude/settings.json` and `~/.codex/config.toml` (backups are written next to them as `*.intercom-backup`) and registers the MCP server with `claude mcp add --scope user`.
 
 Two one-time steps it can't do for you:
