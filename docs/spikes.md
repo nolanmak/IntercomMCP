@@ -73,3 +73,64 @@ pushed turns there failed at the API, after the hooks had already proven the pus
 - Sending text then Enter immediately: Codex's TUI treats the burst as a paste and swallows the Enter.
   The adapter must wait ~300 ms after pasting before sending Enter.
 - tmux's server socket must be found from `$TMUX` (`<socket>,<pid>,<session>`), not assumed default.
+
+# Stage 4a spike results (2026-12-08)
+
+Versions: Claude Code 2.1.339, Codex CLI 0.174.0, tmux 3.6a, macOS. Scripts: `spikes/s7_stream_parity.sh`,
+`spikes/s7_visible.sh`.
+
+## S7 — Claude/Codex streaming and visible launch: PASS (Claude `edits` refused)
+
+**Claude `stream-json` parity (D20): PASS.** `-p --output-format stream-json --verbose` and `--output-format json`
+gave the same reply text and the same outcome in every case:
+
+| Case | `json` | `stream-json` (last `"type":"result"` line) |
+|---|---|---|
+| success | exit 0, `NONCE-71` | exit 0, `NONCE-71` |
+| Bash denied, `--permission-mode default` | exit 0, `DENIED`, `is_error` false | same, `permission_denials` has 1 entry |
+| Bash denied, `--permission-mode dontAsk` | same | same |
+| `--resume <unknown id>` | exit 1, stdout empty | exit 1; a `result` line with `errors`, `startup_failure_reason: resume_target_not_found` |
+
+- Line types seen: `system/hook_started`, `system/hook_response`, `system/init`, `assistant`, `user` (tool results),
+  `rate_limit_event`, `result/success`.
+- A `tool_result` block carries only `tool_use_id`, not the tool name. The normalizer keeps a per-run
+  id→name map (§7.12).
+- Headless `--permission-mode default` is still accepted (exit 0), even though `--help` no longer lists it. The
+  v0.6 mapping stays.
+
+**Visible launch (§7.9).** The exact launch is `tmux new-session -P -F …`, an argv `sh -c` prompt-file
+wrapper, `env -u INTERCOM_RUN -u INTERCOM_SESSION_ID INTERCOM_SPAWN=…`, and `remain-on-exit on`.
+
+- **Claude:**
+  - `claude --session-id <uuid> --permission-mode dontAsk "<prompt>"` starts the TUI with the prompt as
+    the first turn and answers it.
+  - The session id in the hook payload equals the `--session-id` passed.
+  - `SessionStart`, `UserPromptSubmit` and `Stop` fire, and every hook sees `INTERCOM_SPAWN`.
+  - Each hook's parent pid is the pane pid: the agent is exec'd as the pane process.
+  - Time to `SessionStart`: under 1 s once the folder is trusted.
+- **Claude, interactive `dontAsk`:** a Bash call is "Not run · permission denied … don't ask mode", with
+  no prompt, and the model replies `DENIED`.
+- **Claude, interactive `bypassPermissions`:** no confirmation dialog on this machine (the bypass warning
+  had been accepted before). A machine that never accepted it may show it once (O10).
+- **Claude, interactive `edits`:** no mode both auto-accepts edits and never asks (`acceptEdits` still asks
+  for Bash). The D23 cell stays blank, so it is refused.
+- **Codex:**
+  - `codex -a never -s read-only "<prompt>"` starts and answers, and the hooks fire (the daemon saw
+    `UserPromptSubmit` and `Stop` with the right text).
+  - **The hooks run in the shared Codex app-server daemon**
+    (`~/.codex/packages/app-server-daemon/…/codex app-server`). That process is not in the pane's
+    process tree, and its environment has no `INTERCOM_SPAWN`. **Neither the token nor the pane-pid
+    match can join a Codex visible spawn.**
+  - The hook payload's `transcript_path` (the rollout file) holds the first user message, which
+    contains the wrapper's `id="msg_…"`. §6.5 step 0 gains a third match, by message id.
+- **Codex, `-a never -s read-only`:** a write is denied without a prompt and the model replies `DENIED`.
+- **Trust dialogs in a fresh cwd (O10):**
+  - **Claude:** shows "Accessing workspace … Is this a project you … trust?" and no hook fires until it
+    is answered. Trusting a folder also covers its subfolders: a child of a trusted folder showed no
+    dialog.
+  - **Codex** (`-a never -s …`, non-git folder): no dialog.
+
+## S6 — Gemini: NOT RUN
+
+Gemini CLI is not installed on the test machine and needs a Google login (O8, needs-nolan). Per §14 4a,
+Gemini keeps `-o json`, emits no stream-derived run events and is refused visible spawn until S6 passes.
