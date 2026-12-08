@@ -371,3 +371,25 @@ func TestDormantCodexTriesQueueFirst(t *testing.T) {
 		t.Fatalf("queued=%d headless=%d state=%s", len(f.queued["bbbb2222"]), len(f.headless), st)
 	}
 }
+
+// The same hook registered twice (user and project settings) fires two turn
+// starts microseconds apart, sometimes out of order. The second is not a new
+// turn and must not end the message's turn without a reply.
+func TestDuplicateTurnStartIgnored(t *testing.T) {
+	d, _ := setup2(t)
+	id := send(t, d, "aaaa1111", "bbbb2222", "say hi").Message.ID
+	d.mu.Lock()
+	d.deliverAll()
+	d.mu.Unlock()
+	start := func(ht int64) {
+		b, _ := json.Marshal(map[string]any{"session_id": "bbbb2222", "cwd": "/tmp/bbbb2222"})
+		d.handle(sockapi.Request{Op: sockapi.OpSessionEvent, Agent: "codex", Event: "UserPromptSubmit", Payload: b, HookTime: ht})
+	}
+	t0 := time.Now().UnixNano()
+	start(t0 + 10_000)
+	start(t0) // the duplicate, arriving second with an earlier hook_time
+	event(t, d, "codex", "Stop", "bbbb2222", 0, map[string]any{"last_assistant_message": "hi"})
+	if st := status(d, id); st.Status != protocol.StReplied || !strings.Contains(st.Reply, "hi") {
+		t.Fatalf("got %+v", st)
+	}
+}
