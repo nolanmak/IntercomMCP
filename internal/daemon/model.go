@@ -73,6 +73,12 @@ func (m *modelBackend) key() (string, error) {
 	return "", fmt.Errorf("%s is not set on this machine (env or ~/%s)", m.KeyVar, m.KeyFile)
 }
 
+// anthropicKeyVar is where Claude Code reads an API key.
+const anthropicKeyVar = "ANTHROPIC_API_KEY"
+
+// kv formats one environment entry.
+func kv(name, value string) string { return name + "=" + value }
+
 // env returns the environment the agent needs to reach this backend.
 func (m *modelBackend) env(agent string) ([]string, error) {
 	k, err := m.key()
@@ -81,9 +87,13 @@ func (m *modelBackend) env(agent string) ([]string, error) {
 	}
 	switch agent {
 	case "codex":
-		return []string{m.KeyVar + "=" + k}, nil
+		return []string{kv(m.KeyVar, k)}, nil
 	case "claude":
-		return []string{"ANTHROPIC_BASE_URL=https://api.experientiallabs.ai", "ANTHROPIC_API_KEY=" + k, "ANTHROPIC_AUTH_TOKEN="}, nil
+		return []string{
+			kv("ANTHROPIC_BASE_URL", "https://api.experientiallabs.ai"),
+			kv(anthropicKeyVar, k),
+			kv("ANTHROPIC_AUTH_TOKEN", ""),
+		}, nil
 	}
 	return nil, fmt.Errorf("model %s does not support %s", m.ID, agent)
 }
