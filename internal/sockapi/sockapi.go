@@ -45,6 +45,8 @@ type Caller struct {
 	SessionID string `json:"session_id,omitempty"`
 	AgentPID  int    `json:"agent_pid,omitempty"`
 	Run       string `json:"run,omitempty"` // INTERCOM_RUN of a daemon-started run
+	// SpawnToken is INTERCOM_SPAWN: set inside a visible spawn's agent (§6.5 step 0).
+	SpawnToken string `json:"spawn_token,omitempty"`
 }
 
 // Request is any socket request.
@@ -122,6 +124,21 @@ type MessageView struct {
 	Failure        *protocol.Failure `json:"failure,omitempty"`
 	SpawnedAddress string            `json:"spawned_address,omitempty"`
 	To             string            `json:"to,omitempty"`
+	// Attach is `intercom attach <name>` for a visible spawn (§8.1).
+	Attach string `json:"attach,omitempty"`
+}
+
+// LocalSession is one session's local detail (sessions op with a name), used
+// by `intercom attach` (§6.2, §8.3).
+type LocalSession struct {
+	SessionID    string `json:"session_id"`
+	Name         string `json:"name"`
+	State        string `json:"state"`
+	Visible      bool   `json:"visible,omitempty"`
+	TmuxSocket   string `json:"tmux_socket,omitempty"`
+	TmuxPane     string `json:"tmux_pane,omitempty"`
+	InFlight     string `json:"in_flight,omitempty"`
+	InFlightFrom string `json:"in_flight_from,omitempty"`
 }
 
 // InboxItem is a waiting message shown by peek_inbox.
@@ -153,6 +170,9 @@ type Response struct {
 	HubState string                 `json:"hub_state,omitempty"`
 	Devices  []Device               `json:"devices,omitempty"`
 	Info     map[string]any         `json:"info,omitempty"`
+	Local    *LocalSession          `json:"local,omitempty"`
+	// Visible lists this device's visible session ids (sessions op).
+	Visible []string `json:"visible,omitempty"`
 }
 
 // Device is one of the user's devices (from the hub).

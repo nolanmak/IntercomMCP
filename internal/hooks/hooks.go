@@ -24,6 +24,8 @@ func Run(agent, event string, stdin io.Reader, stdout io.Writer) int {
 		SessionID: os.Getenv("INTERCOM_SESSION_ID"),
 		Run:       os.Getenv("INTERCOM_RUN"),
 		AgentPID:  procs.AgentPID(agent),
+		// Inside a visible spawn (§6.5 step 0).
+		SpawnToken: os.Getenv("INTERCOM_SPAWN"),
 	}
 	if caller.SessionID == "" {
 		switch agent {

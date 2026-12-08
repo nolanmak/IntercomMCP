@@ -113,6 +113,9 @@ func (d *Daemon) buildPrompt(sender *Session, req sockapi.Request) (*protocol.En
 		if f := d.checkLogin(login); f != nil {
 			return nil, false, f
 		}
+		if req.Spawn.Visible && machine != "" && machine != d.cfg.Machine {
+			return nil, false, &protocol.Failure{Reason: protocol.RejectedByPolicy, Detail: "visible spawn is same-device only"}
+		}
 		if _, ok := agents[req.Spawn.Agent]; !ok {
 			return nil, false, &protocol.Failure{Reason: "bad_request", Detail: "spawn agent must be one of " + strings.Join(AgentNames(), ", ")}
 		}
@@ -181,6 +184,9 @@ func (d *Daemon) acceptInbound(env *protocol.Envelope, viaHub bool) *protocol.Fa
 	}
 	pol := d.pol.Get()
 	var se *Session
+	if env.Spawn != nil && env.Spawn.Visible {
+		return d.acceptVisible(env, viaHub)
+	}
 	if env.Spawn != nil {
 		cwd, err := pol.CheckSpawn(env.Spawn.Cwd)
 		if err != nil {
@@ -580,6 +586,9 @@ func (d *Daemon) view(id string) *sockapi.MessageView {
 	if out.FailReason != "" {
 		v.Failure = &protocol.Failure{Reason: out.FailReason, Detail: out.FailDetail}
 	}
+	if sp := out.Env.Spawn; sp != nil && sp.Visible && out.Spawned != "" && v.Failure == nil {
+		v.Attach = "intercom attach " + out.Spawned[strings.LastIndex(out.Spawned, "/")+1:]
+	}
 	return v
 }
 
@@ -653,6 +662,12 @@ func (d *Daemon) handlePeek(req sockapi.Request) *sockapi.Response {
 func (d *Daemon) maintain() {
 	pol := d.pol.Get()
 	now := d.now()
+	for _, se := range d.sessions {
+		if se.State == StateStarting && now.Unix() >= se.SpawnDeadline {
+			d.logf("visible spawn %s did not register by its deadline", se.Name)
+			d.expireStarting(se)
+		}
+	}
 	for _, se := range d.sessions {
 		if se.InFlight != "" && se.live() && se.InFlightSince > 0 &&
 			now.Sub(time.Unix(se.InFlightSince, 0)) > pol.TurnTimeoutD() {

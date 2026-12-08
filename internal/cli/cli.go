@@ -38,7 +38,7 @@ const usage = `intercom — let Claude Code and Codex sessions message each othe
 Usage:
   intercom sessions [--machine M] [--json]   list sessions you can message
   intercom send <to> <prompt|-> [--wait] [--timeout 30m] [--no-reply] [--ttl 24h]
-               [--spawn-agent claude|codex|gemini|opencode --spawn-cwd DIR]
+               [--spawn-agent claude|codex|gemini|opencode --spawn-cwd DIR [--visible]]
   intercom status <id>                        message status and reply
   intercom inbox [<session>]                  messages waiting for a session
   intercom name <new>                         rename the current session
@@ -46,6 +46,7 @@ Usage:
   intercom whoami
   intercom watch [--session REF] [--thread ID] [--no-backfill] [--json] [--full]
                                               live view of this device's agents
+  intercom attach <session>                   open a session's tmux pane (visible spawns)
   intercom login [--hub URL] [--machine NAME] | logout | devices | revoke <machine>
   intercom setup [--dry-run] [--local] | doctor
   intercom daemon                             run the daemon (normally via launchd/systemd)
@@ -90,6 +91,8 @@ func Main(args []string) int {
 		return cmdSessions(rest)
 	case "watch":
 		return cmdWatch(rest)
+	case "attach":
+		return cmdAttach(rest)
 	case "send":
 		return cmdSend(rest)
 	case "status":
@@ -258,7 +261,12 @@ func cmdSend(args []string) int {
 	ttl := fs.Duration("ttl", 24*time.Hour, "")
 	spawnAgent := fs.String("spawn-agent", "", "")
 	spawnCwd := fs.String("spawn-cwd", "", "")
-	if fs.Parse(reorder(args, map[string]bool{"wait": true, "no-reply": true})) != nil {
+	visible := fs.Bool("visible", false, "")
+	if fs.Parse(reorder(args, map[string]bool{"wait": true, "no-reply": true, "visible": true})) != nil {
+		return 2
+	}
+	if (*spawnAgent == "") != (*spawnCwd == "") || (*visible && *spawnAgent == "") {
+		fmt.Fprintln(os.Stderr, "--spawn-agent and --spawn-cwd go together; --visible needs both")
 		return 2
 	}
 	if fs.NArg() < 2 && !(fs.NArg() == 1 && *spawnAgent != "") {
@@ -276,7 +284,7 @@ func cmdSend(args []string) int {
 	want := !*noReply
 	req := sockapi.Request{Op: sockapi.OpSend, Caller: callerFromEnv(), To: to, Prompt: prompt, WantReply: &want, TTLS: int(ttl.Seconds())}
 	if *spawnAgent != "" {
-		req.Spawn = &protocol.Spawn{Agent: *spawnAgent, Cwd: *spawnCwd}
+		req.Spawn = &protocol.Spawn{Agent: *spawnAgent, Cwd: *spawnCwd, Visible: *visible}
 	}
 	resp, err := sockapi.Call(req, 30*time.Second)
 	if err != nil {
