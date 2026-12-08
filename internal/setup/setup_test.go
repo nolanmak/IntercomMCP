@@ -115,3 +115,16 @@ func TestGeminiAndOpencodeSetup(t *testing.T) {
 		t.Fatalf("opencode.json: %s", oc)
 	}
 }
+
+func TestUpdateAgentDefinitions(t *testing.T) {
+	p := updatePlist("/opt/x/intercom")
+	for _, want := range []string{"<string>ai.intercom.update</string>", "<string>/opt/x/intercom</string><string>update</string><string>--quiet</string>", "<key>StartInterval</key><integer>600</integer>", "<key>RunAtLoad</key><true/>", "update.log"} {
+		if !strings.Contains(p, want) {
+			t.Errorf("plist missing %q:\n%s", want, p)
+		}
+	}
+	svc, timer := updateSystemdUnits("/opt/x/intercom")
+	if !strings.Contains(svc, "ExecStart=/opt/x/intercom update --quiet") || !strings.Contains(timer, "OnUnitActiveSec=10min") || !strings.Contains(timer, "OnBootSec=") {
+		t.Fatalf("systemd:\n%s\n%s", svc, timer)
+	}
+}

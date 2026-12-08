@@ -48,11 +48,12 @@ Usage:
                                               live view of this device's agents
   intercom attach <session>                   open a session's tmux pane (visible spawns)
   intercom login [--hub URL] [--machine NAME] | logout | devices | revoke <machine>
-  intercom setup [--dry-run] [--local] | doctor
+  intercom setup [--dry-run] [--local] [--no-auto-update] | doctor
   intercom daemon                             run the daemon (normally via launchd/systemd)
   intercom launch opencode [args]             run OpenCode so intercom can reach it (setup installs ic-opencode)
   intercom mcp [--agent claude|codex|gemini|opencode]  stdio MCP server (registered by setup)
   intercom hook <claude|codex> <event>        agent hook handler (registered by setup)
+  intercom update [--check]                   install the latest release (setup runs this every 10 min)
   intercom version
 `
 
@@ -93,6 +94,8 @@ func Main(args []string) int {
 		return cmdWatch(rest)
 	case "attach":
 		return cmdAttach(rest)
+	case "update":
+		return cmdUpdate(rest)
 	case "send":
 		return cmdSend(rest)
 	case "status":
