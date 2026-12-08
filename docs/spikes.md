@@ -152,3 +152,35 @@ Result: Gemini keeps `streams = false` and `visibleSpawn = false`. Google's repl
 accounts is the Antigravity CLI (`agy`), which documents `-p` with `--output-format stream-json`,
 `--conversation <id>` resume, MCP servers and lifecycle hooks; supporting it is a new agent profile
 (tracked separately), not a change to this spike.
+
+## S8 — Antigravity CLI: pending live verification
+
+The implementation workspace did not have `agy` installed. No live commands, account checks, or
+config changes were made. Use [s8_agy.sh](../spikes/s8_agy.sh) with an installed, authenticated CLI
+and a disposable workspace. Output files are private by default. Before sharing fixtures, redact
+local paths and account data, preserving the event fields and ordering.
+
+1. Run `spikes/s8_agy.sh help /absolute/path/to/capture`. Record the CLI version and use its help
+   to identify supported trust, permission, launch and session-ID flags. Confirm the MCP file
+   location and entry shape by registering a harmless local MCP server in the disposable setup.
+2. Run `spikes/s8_agy.sh headless /absolute/path/to/capture`. Each format starts in its own
+   fresh directory with stdin closed. Compare the replies, exit statuses, and whether the shell
+   tool created the marker. Repeat in separate capture directories with each supported permission
+   mode, and with workspace trust if required. Save the stream lines for successful replies, tool
+   calls and results, and denied or failed runs.
+3. In the CLI's hook configuration, point each candidate lifecycle event at
+   `/absolute/path/to/spikes/s8_agy.sh hook /absolute/path/to/capture EVENT`. Inspect the raw
+   payloads for session ID, cwd, turn boundaries, and final reply. Add `block` to the turn-end
+   command in a fresh capture directory and check whether the CLI executes the continuation and
+   fires a second turn-start hook. The recorder emits a block decision once per capture directory.
+4. Find the generated conversation ID in the stream or hooks, then run
+   `spikes/s8_agy.sh resume /absolute/path/to/capture CONVERSATION_ID` and verify that the reply
+   repeats the earlier token. Test `--continue` on a separate run. If help offers a caller-supplied
+   ID flag, test that the hook, stream, and resume agree on the supplied ID.
+5. Run `spikes/s8_agy.sh visible /absolute/path/to/capture [flags ...]` and inspect the printed
+   tmux session. Verify that the initial prompt is submitted, the lifecycle hooks fire, and the
+   shell request never waits on a permission confirmation for each proposed D23 mode. Record trust
+   prompts separately and clean up the tmux server after each run.
+
+Use these results to select the agent profile capabilities, hook and MCP setup, watch normalization,
+and e2e cases.
