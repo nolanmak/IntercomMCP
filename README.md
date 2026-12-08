@@ -52,6 +52,8 @@ Two one-time steps it can't do for you:
 | receive at turn end | ✓ | ✓ | ✓ | ✓ |
 | reach closed sessions | ✓ | ✓ | ✓ | ✓ |
 | tested live | ✓ | ✓ | not yet (needs a Google login) | ✓ |
+| `watch` shows headless run steps | ✓ | ✓ | not yet | not yet |
+| visible spawn (`--visible`) | ✓ | ✓ | not yet | — |
 
 ## Use
 
@@ -68,7 +70,11 @@ A session's address is its folder name (`~/code/api` → `api`), `machine/name` 
 
 Agents get the tools `list_sessions`, `send`, `await`, `reply`, `peek_inbox`, `set_name` and `whoami`, plus a skill explaining how to use them. A message arrives in the receiving session as an `<intercom-message>` block; the agent answers with `reply`, or its final message is sent back automatically.
 
-**Closed sessions and new ones.** Messaging a session that has ended resumes it headless to answer. `send --spawn-agent claude --spawn-cwd ~/code/api "…"` starts a fresh headless session, if the target machine's policy allows that folder.
+**Closed sessions and new ones.** Messaging a session that has ended resumes it headless to answer. `send --spawn-agent claude --spawn-cwd ~/code/api "…"` starts a fresh headless session, if the target machine's policy allows that folder. **Set `spawn_roots` in the policy first: by default no spawn works.**
+
+**Watch everything in one place.** `intercom watch` is a live, color-coded view of this machine's agents: messages sent and received, replies, and each headless run's text and tool calls as they stream. Run it in a Ghostty split, a VS Code terminal, or any other terminal; `--session`, `--thread` and `--json` narrow or script it.
+
+**Visible spawns.** `send --spawn-agent codex --spawn-cwd ~/code/api --visible "review the last commit"` (or `spawn: {…, visible: true}` from an agent) starts the agent interactively in a tmux session on this machine. `intercom attach <name>` opens it from any terminal, to watch or take over. Visible sessions run with permission flags that never prompt (`default` denies what it would have asked about; Claude has no non-prompting `edits` mode, so that's refused), are capped by `max_visible` (default 4), and their tmux session is killed when the agent exits or you `intercom forget` it. Claude shows a trust dialog in a folder it hasn't seen: run `claude` once in each spawn root and accept (`doctor` checks). Visible spawn works for Claude Code and Codex; Gemini CLI is not yet verified.
 
 ## Multiple machines
 
@@ -90,6 +96,7 @@ receive = true                     # master switch
 resume_dormant = true              # allow headless resume of closed sessions
 spawn_roots = ["~/code"]           # where spawn may start sessions (default: nowhere)
 headless_permission_mode = "default"   # default (read-only) | edits | bypass
+max_visible = 4                    # live visible (tmux) spawns at once
 [deny]
 cwd = ["~/finance/**"]             # these sessions never receive messages
 ```
@@ -103,6 +110,9 @@ Anything that can send prompts into your agent sessions can effectively run code
 - In v1, **whoever operates the hub you sign in to can inject prompts into your sessions**, and the hub sees message text while delivering it (it's deleted once delivered, or after the TTL). If that isn't acceptable, [run your own hub](docs/self-host.md); it's one `wrangler deploy`. Device signing that removes this trust is planned (spec §10.3).
 - Messages are only accepted from your own GitHub account's devices, and each machine re-checks that locally.
 - Use `[deny] cwd` for sessions that should never take outside instructions, and keep `headless_permission_mode` at `default` unless you need more.
+- **Visible spawns** run in a tmux server that anyone logged in as you can attach to, with the same permission mode; with `bypass` they act without asking until they exit or you `forget` them. They can only be started from this machine, never through the hub.
+- **Typing into an attached pane** while it's handling a message takes over that turn: the sender may get your answer, or `turn_ended_without_reply`. `attach` warns you when a message is in flight.
+- `intercom watch` shows prompts, replies and tool output from this machine's agents to you (same user only). It never leaves the machine.
 
 ## Development
 
@@ -111,6 +121,7 @@ go test ./...                         # daemon, policy, protocol, setup
 (cd hub && npm ci --legacy-peer-deps && npm test)   # hub + protocol conformance
 sh test/e2e/hub.sh                    # two daemons + local hub (no agents needed)
 sh test/e2e/local.sh                  # real Claude + Codex sessions on this machine (uses model calls)
+sh test/e2e/visible.sh                # visible spawns in tmux (uses model calls)
 ```
 
 ## License

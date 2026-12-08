@@ -258,3 +258,14 @@ func opencodeResult(out []byte) string {
 	}
 	return ""
 }
+
+// AgentCapabilities reports, per agent, the spike-derived profile fields
+// (streams, visibleSpawn) for `intercom doctor` (§12).
+func AgentCapabilities() map[string][2]bool {
+	out := map[string][2]bool{}
+	for _, a := range AgentNames() {
+		p := profile(a)
+		out[a] = [2]bool{p.streams, p.visibleSpawn}
+	}
+	return out
+}
