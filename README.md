@@ -1,16 +1,19 @@
 # IntercomMCP
 
-Let Claude Code, Codex, Gemini CLI and OpenCode sessions send prompts to each other — across terminals and machines — and wait for the answer.
+Let your AI coding agents (Claude Code, Codex, Gemini CLI, OpenCode and Google's Antigravity CLI) hand each other work across terminals and machines, review each other's code, and watch all of it in one place.
 
 ```sh
 intercom send legion/api "rebase onto main, run the tests, tell me what failed" --wait
 ```
 
-Inside an agent session, the same thing is an MCP tool call: `send {to: "legion/api", prompt: "…"}`.
+Inside an agent session, the same thing is an MCP tool call: `send {to: "legion/api", prompt: "…"}`. Ask Claude to "have a codex and a claude session review my diff in parallel" and it fans the request out and merges the answers.
 
 - **One Go binary per machine**: a background daemon, a CLI, agent hooks and a stdio MCP server.
 - **A small hub** (Cloudflare Worker + Durable Objects) that every machine dials out to, so it works across NATs with no inbound ports or VPN. Same-machine messages never touch it.
-- **Reaches sessions you're watching** (the message arrives between turns, or immediately in an idle Claude session) **and closed ones** (resumed headless, read-only by default).
+- **Reaches sessions you're watching** (the message arrives between turns, or immediately in an idle Claude session) **and closed ones** (resumed headless, read-only by default), and **starts new ones** on any of your machines.
+- **`intercom watch`**: one live, color-coded view of what the agents on a machine are doing: messages, replies, and each headless run's text and tool calls as they stream. Run it in a Ghostty split, VS Code's terminal, or any terminal.
+- **Visible spawns**: start an agent in tmux instead of headless, and `intercom attach` to watch it or take over.
+- **Keeps itself up to date**: every merge to `main` is released, and each machine installs it within 10 minutes (on by default; `intercom auto-update off`).
 
 The design is specified in [`docs/spec.md`](docs/spec.md); spike results that shaped it are in [`docs/spikes.md`](docs/spikes.md).
 
@@ -56,6 +59,8 @@ Two one-time steps it can't do for you:
 | tested live | ✓ | ✓ | no: Gemini CLI no longer serves personal Google accounts (use an API key or a Standard/Enterprise licence) | ✓ |
 | `watch` shows headless run steps | ✓ | ✓ | not yet | not yet |
 | visible spawn (`--visible`) | ✓ | ✓ | not yet | — |
+
+**Google's Antigravity CLI (`agy`)** can **send** through the intercom MCP tools today: run `agy mcp add intercom "$(command -v intercom)" mcp`. Receiving messages in `agy` sessions (hooks, resume, watch) is tracked in [#45](https://github.com/nolanmak/IntercomMCP/issues/45). Gemini CLI no longer serves personal Google accounts, so for those `agy` is the Google agent to use.
 
 ## Use
 
