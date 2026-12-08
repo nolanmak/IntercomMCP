@@ -6,6 +6,7 @@ import (
 	"crypto/rand"
 	"fmt"
 	"regexp"
+	"slices"
 	"strings"
 	"time"
 
@@ -42,7 +43,12 @@ type Party struct {
 type Spawn struct {
 	Agent string `json:"agent"`
 	Cwd   string `json:"cwd"`
+	// Visible starts the agent interactively in tmux (spec §7.9); same-device only (D24).
+	Visible bool `json:"visible,omitempty"`
 }
+
+// SpawnAgents are the agents a spawn may name (protocol/schema.json Spawn.agent).
+var SpawnAgents = []string{"claude", "codex", "gemini", "opencode"}
 
 // Envelope is one message (§7.1).
 type Envelope struct {
@@ -103,6 +109,9 @@ func (e *Envelope) Validate() error {
 	}
 	if e.Kind == KindReply && e.InReplyTo == "" {
 		return fmt.Errorf("reply without in_reply_to")
+	}
+	if e.Spawn != nil && !slices.Contains(SpawnAgents, e.Spawn.Agent) {
+		return fmt.Errorf("bad spawn agent %q", e.Spawn.Agent)
 	}
 	return nil
 }

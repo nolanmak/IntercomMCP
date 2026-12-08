@@ -26,11 +26,16 @@ type agentProfile struct {
 	spawnIDKnown bool
 	// permissions maps headless_permission_mode to CLI flags.
 	permissions map[string][]string
+	// streams: headless runs use the agent's streaming output, so the watch
+	// normalizer gets run events (D20; set from spike S6/S7 results).
+	streams bool
+	// visibleSpawn: the agent may be started interactively in tmux (§7.9; S6/S7).
+	visibleSpawn bool
 }
 
 var agents = map[string]*agentProfile{
 	"claude": {
-		stopHook: true, transcriptTail: true, spawnIDKnown: true,
+		stopHook: true, transcriptTail: true, spawnIDKnown: true, streams: true, visibleSpawn: true,
 		permissions: map[string][]string{
 			"default": {"--permission-mode", "default"},
 			"edits":   {"--permission-mode", "acceptEdits"},
@@ -38,7 +43,7 @@ var agents = map[string]*agentProfile{
 		},
 	},
 	"codex": {
-		stopHook: true, queue: true,
+		stopHook: true, queue: true, streams: true, visibleSpawn: true,
 		permissions: map[string][]string{
 			"default": {"-s", "read-only"},
 			"edits":   {"-s", "workspace-write"},
@@ -126,7 +131,7 @@ func headlessCommand(se *Session, spawn bool, perm []string, text string) (*head
 	h := &headlessSpec{cleanup: func() {}}
 	switch se.Agent {
 	case "claude":
-		args := []string{"-p", "--output-format", "json"}
+		args := []string{"-p", "--output-format", "stream-json", "--verbose"}
 		if spawn {
 			args = append(args, "--session-id", se.SessionID)
 		} else {
@@ -134,16 +139,7 @@ func headlessCommand(se *Session, spawn bool, perm []string, text string) (*head
 		}
 		args = append(append(args, perm...), text)
 		h.cmd = exec.Command(agentBin("claude"), args...)
-		h.result = func(out []byte) string {
-			var res struct {
-				Result  string `json:"result"`
-				IsError bool   `json:"is_error"`
-			}
-			if i := bytes.IndexByte(out, '{'); i >= 0 && json.Unmarshal(out[i:], &res) == nil && !res.IsError {
-				return res.Result
-			}
-			return ""
-		}
+		h.result = claudeStreamResult
 	case "codex":
 		f, err := os.CreateTemp("", "intercom-codex-*.txt")
 		if err != nil {
@@ -209,6 +205,28 @@ func headlessCommand(se *Session, spawn bool, perm []string, text string) (*head
 		return nil, fmt.Errorf("unknown agent %q", se.Agent)
 	}
 	return h, nil
+}
+
+// claudeStreamResult returns the reply of a `--output-format stream-json` run:
+// the `result` of the last line with "type":"result", or "" when that line is
+// missing or has is_error (§7.9, S7).
+func claudeStreamResult(out []byte) string {
+	text, ok := "", false
+	for _, line := range bytes.Split(out, []byte("\n")) {
+		var ev struct {
+			Type    string `json:"type"`
+			Result  string `json:"result"`
+			IsError bool   `json:"is_error"`
+		}
+		if json.Unmarshal(line, &ev) != nil || ev.Type != "result" {
+			continue
+		}
+		text, ok = ev.Result, !ev.IsError
+	}
+	if !ok {
+		return ""
+	}
+	return text
 }
 
 // opencodeResult returns the text of the last assistant message in

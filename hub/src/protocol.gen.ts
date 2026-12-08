@@ -65,8 +65,12 @@ export interface Party {
   [k: string]: unknown;
 }
 export interface Spawn {
-  agent: "claude" | "codex";
+  agent: "claude" | "codex" | "gemini" | "opencode";
   cwd: string;
+  /**
+   * Start the agent interactively in tmux (spec 7.9). Same-device only (D24). Absent means false.
+   */
+  visible?: boolean;
   [k: string]: unknown;
 }
 export interface Failure {
