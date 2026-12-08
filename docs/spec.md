@@ -1,6 +1,6 @@
 # IntercomMCP — Specification
 
-Status: **v0.7** (implemented) (2026-12-08). Gemini parts wait on spike S6 (O8). This document is the source of truth. Coding agents build what is
+Status: **v0.7** (implemented) (2026-12-08). S6 failed: Gemini CLI no longer serves personal accounts (O8). This document is the source of truth. Coding agents build what is
 written here; anything not written here is a question, not a license to guess. Decisions are numbered
 (D1…) so code, issues and amendments can cite them.
 
@@ -1180,7 +1180,7 @@ and answering with `reply`; ignoring a message id already handled (R6); not send
 | O5 | ~~Claude resume / `-p` hooks (S5)~~ resolved | — | done |
 | O6 | ~~Official hub domain~~ deployed at `intercom-hub.nolanmak7.workers.dev` (allowlisted); a custom domain and OAuth App (device flow) can follow | — | done |
 | O7 | Codex skills directory | §12 step 5 | Stage 3 (does not block Stage 4) |
-| O8 ★ | Gemini: stream format, interactive launch, permission flags, trust dialogs (S6). Gemini is still unverified live (§6.7) | Gemini in 4b, 4c, 4d (not the steps themselves) | 4a; Gemini CLI install + Google login (needs-nolan) |
+| ~~O8~~ | Resolved by S6 (docs/spikes.md): FAIL. Gemini CLI no longer serves personal Google accounts; Gemini stays headless-only with `streams`/`visibleSpawn` false. Google's replacement, the Antigravity CLI (`agy`), is a new agent profile tracked in its own issue. | — | done |
 | ~~O9~~ | Resolved by S7 (docs/spikes.md). Past text: Claude/Codex: `stream-json` parity, `dontAsk` and the Codex non-prompting flags, the visible launch and join, first-launch dialogs (S7) | 4b, 4c (Claude fixtures), 4d | 4a |
 | ~~O10~~ | Resolved by S7. Claude shows a workspace-trust dialog in an untrusted folder, and trusting a folder covers its subfolders. Codex shows none with `-a never -s …`. Rule: each `spawn_roots` entry must be trusted in Claude once (run `claude` there and accept). `doctor` reads `~/.claude.json` `projects[<root>].hasTrustDialogAccepted`, read-only, and warns per untrusted root. The daemon never writes agent config. Past text: First-launch trust dialogs in a fresh `spawn_roots` cwd. If S6/S7 find them, either pre-trust the cwd in the agent's own config (decided per agent, with the file and key named here), or accept that the first visible spawn in a new directory fails and shows the dialog text in `spawn_failed` | 4d for that agent | 4a result. Note that the timeout kills the pane, so nobody answers the dialog, and every visible spawn in that directory fails the same way, not only the first. Recommended per agent, from S7: pre-trust the cwd if the agent has a documented config key for it; else require a manual one-time step (run the agent once in each spawn root), which `doctor` reports. Codex's "Hooks need review" prompt (§6.4) is the same problem. `doctor` already checks `trusted_hash` |
 

@@ -134,3 +134,21 @@ wrapper, `env -u INTERCOM_RUN -u INTERCOM_SESSION_ID INTERCOM_SPAWN=…`, and `r
 
 Gemini CLI is not installed on the test machine and needs a Google login (O8, needs-nolan). Per §14 4a,
 Gemini keeps `-o json`, emits no stream-derived run events and is refused visible spawn until S6 passes.
+
+## S6 — Gemini CLI: FAIL (personal accounts discontinued) (2026-12-08)
+
+Gemini CLI 0.72.1, signed in with a personal Google account (`oauth-personal`):
+
+- Every `gemini -p` run (`-o json` and `-o stream-json`) exits 1 with *"This client is no longer
+  supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the
+  Antigravity suite of products."* Google stopped serving Gemini CLI for individual, Google AI Pro and
+  Ultra accounts (reported as 2026-06-18). Standard/Enterprise licences and paid API keys reportedly
+  still work; neither was available to test.
+- Headless runs also now refuse an untrusted folder unless given `--skip-trust` or
+  `GEMINI_CLI_TRUST_WORKSPACE=true`. intercom's Gemini headless resume/spawn (§7.9) passes neither, so it
+  would fail in any folder not trusted interactively, even with a working account.
+
+Result: Gemini keeps `streams = false` and `visibleSpawn = false`. Google's replacement for individual
+accounts is the Antigravity CLI (`agy`), which documents `-p` with `--output-format stream-json`,
+`--conversation <id>` resume, MCP servers and lifecycle hooks; supporting it is a new agent profile
+(tracked separately), not a change to this spike.

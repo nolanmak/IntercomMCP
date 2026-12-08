@@ -51,7 +51,7 @@ Two one-time steps it can't do for you:
 | receive while idle | with `ic-claude` | ✓ | in tmux | ✓ |
 | receive at turn end | ✓ | ✓ | ✓ | ✓ |
 | reach closed sessions | ✓ | ✓ | ✓ | ✓ |
-| tested live | ✓ | ✓ | not yet (needs a Google login) | ✓ |
+| tested live | ✓ | ✓ | no: Gemini CLI no longer serves personal Google accounts (use an API key or a Standard/Enterprise licence) | ✓ |
 | `watch` shows headless run steps | ✓ | ✓ | not yet | not yet |
 | visible spawn (`--visible`) | ✓ | ✓ | not yet | — |
 
