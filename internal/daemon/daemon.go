@@ -83,6 +83,7 @@ type Daemon struct {
 	subs      map[int]*subscriber // by agent pid
 	waiters   map[string][]chan struct{}
 	headless  map[string]*headlessRun // by session id
+	ring      *watchRing              // watch events (§7.12)
 	opencode  map[string]*ocInstance  // attached OpenCode servers by URL
 	transport Transport
 	// TransportFactory builds the hub transport from the config (nil = not signed in).
@@ -128,6 +129,7 @@ func New(cfg *config.Config, logger *log.Logger) (*Daemon, error) {
 		subs:     map[int]*subscriber{},
 		waiters:  map[string][]chan struct{}{},
 		headless: map[string]*headlessRun{},
+		ring:     newWatchRing(ringSize, watchBufSize),
 		kick:     make(chan struct{}, 1),
 		log:      logger,
 		now:      time.Now,
@@ -265,6 +267,10 @@ func (d *Daemon) serve(conn net.Conn) {
 	}
 	if req.Op == sockapi.OpSubscribe {
 		d.serveSubscription(conn, r, req)
+		return
+	}
+	if req.Op == sockapi.OpWatch {
+		d.serveWatch(conn, req)
 		return
 	}
 	defer conn.Close()

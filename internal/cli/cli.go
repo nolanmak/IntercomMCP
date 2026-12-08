@@ -44,6 +44,8 @@ Usage:
   intercom name <new>                         rename the current session
   intercom forget <session>                   remove a session on this device
   intercom whoami
+  intercom watch [--session REF] [--thread ID] [--no-backfill] [--json] [--full]
+                                              live view of this device's agents
   intercom login [--hub URL] [--machine NAME] | logout | devices | revoke <machine>
   intercom setup [--dry-run] [--local] | doctor
   intercom daemon                             run the daemon (normally via launchd/systemd)
@@ -86,6 +88,8 @@ func Main(args []string) int {
 		return hooks.Run(rest[0], rest[1], os.Stdin, os.Stdout)
 	case "sessions":
 		return cmdSessions(rest)
+	case "watch":
+		return cmdWatch(rest)
 	case "send":
 		return cmdSend(rest)
 	case "status":
