@@ -546,13 +546,19 @@ func Doctor(args []string) int {
 	if _, err := exec.LookPath("tmux"); err != nil {
 		warn("tmux not installed (optional fallback adapter)")
 	}
+	visibleNow := 0
 	if err == nil {
 		if r, err := sockapi.Call(sockapi.Request{Op: sockapi.OpSessions}, 8*time.Second); err == nil {
+			visibleNow = len(r.Visible)
 			fmt.Printf("      %d sessions visible\n", len(r.Sessions))
 			for _, s := range r.Sessions {
 				fmt.Printf("        %s/%s  %s  %s  [%s]\n", s.Machine, s.Name, s.Agent, s.State, strings.Join(s.Adapters, ","))
 			}
 		}
+	}
+	cj, _ := os.ReadFile(filepath.Join(home(), ".claude.json"))
+	for _, l := range visibleChecks(pol, tmuxVersionOutput(), cj, visibleNow) {
+		fmt.Printf("%-5s %s\n", l.level, l.text)
 	}
 	if bad > 0 {
 		return 1

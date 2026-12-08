@@ -1,7 +1,6 @@
 # IntercomMCP — Specification
 
-Status: **v0.7** (2026-12-08). v0.6 is implemented. The v0.7 additions (D19–D24, the `starting` state,
-§6.5 step 0, §7.9 visible spawn, §7.12, `intercom watch`/`attach`, Stage 4) are designed, not built. This document is the source of truth. Coding agents build what is
+Status: **v0.7** (implemented) (2026-12-08). Gemini parts wait on spike S6 (O8). This document is the source of truth. Coding agents build what is
 written here; anything not written here is a question, not a license to guess. Decisions are numbered
 (D1…) so code, issues and amendments can cite them.
 
