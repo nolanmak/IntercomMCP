@@ -294,9 +294,14 @@ Both hooks and `intercom mcp` must resolve to the same `session_id`.
    `starting` or live visible session to join:
    - by token: `INTERCOM_SPAWN` is set and matches the `spawn_token` of a session in `starting`;
    - else by pane: some ancestor of the hook's agent process (or the process itself) has the pid
-     `tmux_pane_pid` of a `starting` session.
+     `tmux_pane_pid` of a `starting` session;
+   - else by message id: the hook's agent and `realpath(cwd)` equal a `starting` session's, and the
+     first user message in the payload's `transcript_path` (or the payload's `prompt`, if any)
+     contains that session's reserved `id="msg_…"`. S7 found this is the only match that works for
+     Codex: its hooks run in the shared Codex app-server, outside the pane and without
+     `INTERCOM_SPAWN`. The daemon reads at most the first 64 KiB of the transcript for this.
 
-   Both matches apply only while the session is `starting`. After the join, the session is reached
+   All three matches apply only while the session is `starting`. After the join, the session is reached
    by its `session_id` like any other. `INTERCOM_SPAWN` is inherited by everything the agent starts
    from its shell, including a nested `claude -p`. A token on a hook whose payload `session_id`
    differs from a joined session's id is therefore ignored, and resolution goes on with step 1.
@@ -515,11 +520,14 @@ Reply with the intercom `reply` tool, or end your turn and your final message is
   field of the last line with `"type":"result"`. The run gets `TurnEnded` with no text (→ failure per
   §7.5) if `is_error: true`, there is no result line, or the exit is non-zero.
 - **Gemini:** `gemini -p "<wrapped>" <approval flags>` plus `--resume <session_id>`, or
-  `--session-id <new uuid>` to spawn. Output is `-o json` (reply = `response`) until S6 passes, then
-  `-o stream-json`. The stream event names and the reply rule are written into this bullet from S6's
-  result. An error result, no result, or a non-zero exit gives `TurnEnded` with no text.
+  `--session-id <new uuid>` to spawn. Output is `-o json` (reply = `response`): S6 has not run, so
+  `streams = false`. When S6 passes, this bullet gets the `-o stream-json` event names and reply
+  rule. An error result, no result, or a non-zero exit gives `TurnEnded` with no text.
 - **OpenCode:** as implemented: `opencode run --format json [--session <id>]`. Reply text is the last
-  assistant message in the stream.
+  assistant message in the stream. `streams = false` until a normalizer with recorded fixtures exists.
+  Its output already streams, so adding one needs no format change.
+- **Spike results as profile fields:** `streams` is true for `claude` and `codex`. `visibleSpawn` is
+  true for `claude` and `codex`.
 - **Line reader** (all agents): one reader per run splits stdout into lines (max 64 MiB per line, as
   in v0.6). Each line goes to the id extractor, the reply extractor's buffer and the normalizer. A line
   over the limit ends reading, and the run gets `TurnEnded` with no text.
@@ -528,7 +536,7 @@ Reply with the intercom `reply` tool, or end your turn and your final message is
   "<wrapped>"`. Reply text = contents of `<tmpfile>`; non-zero exit or empty file → `TurnEnded` with
   no text. A spawned Codex session is registered under a provisional id `pending-<ulid>` and re-keyed
   when the first `--json` line `{"type":"thread.started","thread_id":…}` arrives.
-- `headless_permission_mode` mapping (headless runs; Gemini as implemented: `default`/`edits`/`bypass` → `--approval-mode default`/`auto_edit`/`yolo`; S7 also checks that the installed Claude still accepts `--permission-mode default`, which its `--help` no longer lists; if it doesn't, Claude `default` becomes `--permission-mode dontAsk`, which also denies without asking, and nothing becomes more permissive): `default` → Claude `--permission-mode default`, Codex
+- `headless_permission_mode` mapping (headless runs; Gemini as implemented: `default`/`edits`/`bypass` → `--approval-mode default`/`auto_edit`/`yolo`; S7 found that the installed Claude still accepts `--permission-mode default` headless, although its `--help` no longer lists it. If a later version rejects it, Claude `default` becomes `--permission-mode dontAsk`, which also denies without asking): `default` → Claude `--permission-mode default`, Codex
   `-s read-only`; `edits` → Claude `--permission-mode acceptEdits`, Codex `-s workspace-write`;
   `bypass` → Claude `--permission-mode bypassPermissions`, Codex
   `--dangerously-bypass-approvals-and-sandbox`.
@@ -577,9 +585,9 @@ Interactive permission mapping (D23; filled in by S6/S7, and a blank cell means 
 
 | Mode | Claude | Codex | Gemini |
 |---|---|---|---|
-| `default` | `--permission-mode dontAsk` (S7 confirms it denies without asking) | `-a never -s read-only` | S6 |
-| `edits` | S7 (a mode that auto-accepts edits and never asks; else refused) | `-a never -s workspace-write` | S6 |
-| `bypass` | `--permission-mode bypassPermissions` (S7: no confirmation dialog) | `--dangerously-bypass-approvals-and-sandbox` | `--approval-mode yolo` (S6 confirms) |
+| `default` | `--permission-mode dontAsk` (S7: denies without asking) | `-a never -s read-only` (S7: denies without asking) | (S6 not run) |
+| `edits` | (S7: no non-prompting mode; refused) | `-a never -s workspace-write` | (S6 not run) |
+| `bypass` | `--permission-mode bypassPermissions` | `--dangerously-bypass-approvals-and-sandbox` | (S6 not run) |
 
 Steps:
 1. **Register**, in one transaction:
@@ -1013,6 +1021,8 @@ metadata for 7 days. The README says so and recommends self-hosting for sensitiv
   available per live session. v0.7 adds:
   - `tmux` ≥ 3.2 on PATH; otherwise a warning: "visible spawn unavailable".
   - `spawn_roots` empty; an info line: "spawning disabled".
+  - Each `spawn_roots` entry not trusted in Claude (`~/.claude.json`, read-only): a warning, "visible
+    Claude spawns there will show a trust dialog".
   - `max_visible` is an integer ≥ 1, shown with the current visible count.
   - Which agents passed S6/S7 for streaming and visible spawn.
 
@@ -1172,8 +1182,8 @@ and answering with `reply`; ignoring a message id already handled (R6); not send
 | O6 | ~~Official hub domain~~ deployed at `intercom-hub.nolanmak7.workers.dev` (allowlisted); a custom domain and OAuth App (device flow) can follow | — | done |
 | O7 | Codex skills directory | §12 step 5 | Stage 3 (does not block Stage 4) |
 | O8 ★ | Gemini: stream format, interactive launch, permission flags, trust dialogs (S6). Gemini is still unverified live (§6.7) | Gemini in 4b, 4c, 4d (not the steps themselves) | 4a; Gemini CLI install + Google login (needs-nolan) |
-| O9 ★ | Claude/Codex: `stream-json` parity, `dontAsk` and the Codex non-prompting flags, the visible launch and join, first-launch dialogs (S7) | 4b, 4c (Claude fixtures), 4d | 4a |
-| O10 | First-launch trust dialogs in a fresh `spawn_roots` cwd. If S6/S7 find them, either pre-trust the cwd in the agent's own config (decided per agent, with the file and key named here), or accept that the first visible spawn in a new directory fails and shows the dialog text in `spawn_failed` | 4d for that agent | 4a result. Note that the timeout kills the pane, so nobody answers the dialog, and every visible spawn in that directory fails the same way, not only the first. Recommended per agent, from S7: pre-trust the cwd if the agent has a documented config key for it; else require a manual one-time step (run the agent once in each spawn root), which `doctor` reports. Codex's "Hooks need review" prompt (§6.4) is the same problem. `doctor` already checks `trusted_hash` |
+| ~~O9~~ | Resolved by S7 (docs/spikes.md). Past text: Claude/Codex: `stream-json` parity, `dontAsk` and the Codex non-prompting flags, the visible launch and join, first-launch dialogs (S7) | 4b, 4c (Claude fixtures), 4d | 4a |
+| ~~O10~~ | Resolved by S7. Claude shows a workspace-trust dialog in an untrusted folder, and trusting a folder covers its subfolders. Codex shows none with `-a never -s …`. Rule: each `spawn_roots` entry must be trusted in Claude once (run `claude` there and accept). `doctor` reads `~/.claude.json` `projects[<root>].hasTrustDialogAccepted`, read-only, and warns per untrusted root. The daemon never writes agent config. Past text: First-launch trust dialogs in a fresh `spawn_roots` cwd. If S6/S7 find them, either pre-trust the cwd in the agent's own config (decided per agent, with the file and key named here), or accept that the first visible spawn in a new directory fails and shows the dialog text in `spawn_failed` | 4d for that agent | 4a result. Note that the timeout kills the pane, so nobody answers the dialog, and every visible spawn in that directory fails the same way, not only the first. Recommended per agent, from S7: pre-trust the cwd if the agent has a documented config key for it; else require a manual one-time step (run the agent once in each spawn root), which `doctor` reports. Codex's "Hooks need review" prompt (§6.4) is the same problem. `doctor` already checks `trusted_hash` |
 
 ★ = load-bearing.
 

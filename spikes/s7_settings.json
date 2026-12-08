@@ -1,0 +1,1 @@
+{"hooks": {"SessionStart": [{"hooks": [{"type": "command", "command": "$HOME/IntercomMCP/spikes/hooklog.sh SessionStart"}]}], "UserPromptSubmit": [{"hooks": [{"type": "command", "command": "$HOME/IntercomMCP/spikes/hooklog.sh UserPromptSubmit"}]}], "Stop": [{"hooks": [{"type": "command", "command": "$HOME/IntercomMCP/spikes/hooklog.sh Stop"}]}]}}
