@@ -98,6 +98,12 @@ func Setup(args []string, login func([]string) int) int {
 		}
 	}
 
+	if *noAutoUpdate {
+		if c, err := config.Load(); err == nil {
+			c.SetAutoUpdate(false)
+			_ = c.Save()
+		}
+	}
 	if !*noService {
 		switch runtime.GOOS {
 		case "darwin":
