@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"strconv"
 	"strings"
 	"time"
 
@@ -470,6 +471,33 @@ func installOpencodeMCP(bin string) error {
 	return writeJSON(path, s)
 }
 
+var tmuxVersion = regexp.MustCompile(`^tmux ([0-9]+)\.([0-9]+)[a-z]?$`)
+
+func reportTmux(output []byte, err error, warn, info func(string)) {
+	const requirement = "tmux 3.2 or later is required for visible spawn"
+	if err != nil {
+		warn("could not run tmux -V. " + requirement)
+		return
+	}
+	version := strings.TrimSpace(string(output))
+	match := tmuxVersion.FindStringSubmatch(version)
+	if match != nil {
+		major, majorErr := strconv.Atoi(match[1])
+		minor, minorErr := strconv.Atoi(match[2])
+		if majorErr == nil && minorErr == nil && (major > 3 || major == 3 && minor >= 2) {
+			info(version)
+			return
+		}
+	}
+	warn(fmt.Sprintf("%s (found %q)", requirement, version))
+}
+
+func reportSpawnRoots(pol *policy.Policy, warn func(string)) {
+	if len(pol.SpawnRoots) == 0 {
+		warn("policy spawn_roots is empty: spawning is disabled")
+	}
+}
+
 // Doctor runs `intercom doctor`.
 func Doctor(args []string) int {
 	bad := 0
@@ -485,6 +513,7 @@ func Doctor(args []string) int {
 		}
 	}
 	warn := func(what string) { fmt.Println("warn ", what) }
+	info := func(what string) { fmt.Println("info ", what) }
 
 	resp, err := sockapi.Call(sockapi.Request{Op: sockapi.OpWhoami}, 3*time.Second)
 	check(err == nil, "daemon running", "run `intercom setup` (or `intercom daemon`)")
@@ -504,6 +533,7 @@ func Doctor(args []string) int {
 	if !pol.Receive {
 		warn("policy receive = false: this device accepts no messages")
 	}
+	reportSpawnRoots(pol, warn)
 
 	if _, err := exec.LookPath("claude"); err == nil {
 		b, _ := os.ReadFile(filepath.Join(home(), ".claude", "settings.json"))
@@ -543,9 +573,8 @@ func Doctor(args []string) int {
 		b, _ := os.ReadFile(filepath.Join(opencodeDir(), "opencode.json"))
 		check(strings.Contains(string(b), `"intercom"`), "OpenCode MCP server 'intercom'", "run `intercom setup`")
 	}
-	if _, err := exec.LookPath("tmux"); err != nil {
-		warn("tmux not installed (optional fallback adapter)")
-	}
+	tmuxOutput, tmuxErr := exec.Command("tmux", "-V").Output()
+	reportTmux(tmuxOutput, tmuxErr, warn, info)
 	if err == nil {
 		if r, err := sockapi.Call(sockapi.Request{Op: sockapi.OpSessions}, 8*time.Second); err == nil {
 			fmt.Printf("      %d sessions visible\n", len(r.Sessions))

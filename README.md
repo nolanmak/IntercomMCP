@@ -66,9 +66,15 @@ intercom name reviewer                  # rename the current session
 
 A session's address is its folder name (`~/code/api` → `api`), `machine/name` for another machine, and `login/machine/name` in full.
 
+With watch and visible spawn support, `intercom watch` follows session activity.
+`intercom attach <name>` opens a visible session's tmux terminal on the machine hosting it so you
+can interact with the agent. Visible spawn requires tmux 3.2 or later.
+
 Agents get the tools `list_sessions`, `send`, `await`, `reply`, `peek_inbox`, `set_name` and `whoami`, plus a skill explaining how to use them. A message arrives in the receiving session as an `<intercom-message>` block; the agent answers with `reply`, or its final message is sent back automatically.
 
-**Closed sessions and new ones.** Messaging a session that has ended resumes it headless to answer. `send --spawn-agent claude --spawn-cwd ~/code/api "…"` starts a fresh headless session, if the target machine's policy allows that folder.
+**Closed sessions and new ones.** Messaging a session that has ended resumes it headless to answer.
+`intercom send legion "Review the open TODOs" --spawn-agent claude --spawn-cwd /path/to/api` starts a
+fresh headless session on `legion` if its policy allows that folder.
 
 ## Multiple machines
 
@@ -94,6 +100,7 @@ headless_permission_mode = "default"   # default (read-only) | edits | bypass
 cwd = ["~/finance/**"]             # these sessions never receive messages
 ```
 
+Set `spawn_roots` on the receiving machine before using any spawn. An empty list disables spawning.
 A file that fails to parse turns receiving off.
 
 ## Security, in plain words
@@ -101,6 +108,10 @@ A file that fails to parse turns receiving off.
 Anything that can send prompts into your agent sessions can effectively run code on your machines — your sessions do what they're asked, with whatever permissions they have.
 
 - In v1, **whoever operates the hub you sign in to can inject prompts into your sessions**, and the hub sees message text while delivering it (it's deleted once delivered, or after the TTL). If that isn't acceptable, [run your own hub](docs/self-host.md); it's one `wrangler deploy`. Device signing that removes this trust is planned (spec §10.3).
+- With watch support, streamed agent output can contain sensitive material from the session.
+- With visible spawn support, **a spawned agent runs with its interactive permissions**. Prompts
+  sent to that session can exercise those permissions. Set `spawn_roots` to directories where you
+  are comfortable starting these sessions.
 - Messages are only accepted from your own GitHub account's devices, and each machine re-checks that locally.
 - Use `[deny] cwd` for sessions that should never take outside instructions, and keep `headless_permission_mode` at `default` unless you need more.
 
