@@ -74,8 +74,8 @@ skip "gemini: spike S6 not run (visible spawn refused)"
 # Never registers: an untrusted folder shows Claude's trust dialog and no hook fires.
 if [ -n "$real_claude" ]; then
 	mkdir -p "$untrusted/never"
-	r=$(icx send --spawn-agent claude --spawn-cwd "$untrusted/never" --visible "hi" --wait --timeout 3m 2>&1 || true)
-	id=$(echo "$r" | head -1)
+	id=$(icx send --spawn-agent claude --spawn-cwd "$untrusted/never" --visible "hi" 2>/dev/null | head -1)
+	sleep 70 # spawn_deadline is 60 s
 	st=$(icx status "$id" 2>&1 || true)
 	echo "$st" | grep -q "spawn_failed" && echo "$st" | grep -qi "trust" && ok "unregistered spawn fails with the pane text" || bad "never registers: $st"
 	icpanes | grep -q "^ic-never-" && bad "pane left after a failed spawn" || ok "failed spawn's pane killed"
