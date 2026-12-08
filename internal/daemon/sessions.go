@@ -127,6 +127,13 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 			d.logf("session %s: ignoring stale UserPromptSubmit", se.Name)
 			break
 		}
+		// The same hook registered twice fires two turn starts microseconds
+		// apart, sometimes out of order: the second is not a new turn.
+		if req.HookTime > 0 && se.LastStartHook > 0 && se.LastStartHook > se.LastEndHook &&
+			abs64(req.HookTime-se.LastStartHook) < int64(dupHookWindow) {
+			d.logf("session %s: ignoring duplicate UserPromptSubmit", se.Name)
+			break
+		}
 		se.LastStartHook = req.HookTime
 		if se.InFlight != "" {
 			if !se.TurnStarted {
@@ -728,6 +735,16 @@ func (d *Daemon) reconcileOnStart() {
 		}
 		_ = d.st.saveSession(se)
 	}
+}
+
+// dupHookWindow: turn starts closer than this, with no turn end between, are one turn.
+const dupHookWindow = 100 * time.Millisecond
+
+func abs64(n int64) int64 {
+	if n < 0 {
+		return -n
+	}
+	return n
 }
 
 func orStr(a, b string) string {
