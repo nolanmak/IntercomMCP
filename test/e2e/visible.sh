@@ -37,7 +37,7 @@ if [ -n "$real_claude" ]; then
 fi
 printf 'spawn_roots = ["%s", "%s"]\n' "$work" "$untrusted" > "$E2E/home/policy.toml"
 
-tmux kill-session -t $S 2>/dev/null || true
+tmux kill-session -t "=$S" 2>/dev/null || true
 tmux new-session -d -s $S -n daemon "PATH=$E2E/bin:\$PATH INTERCOM_HOME=$E2E/home CODEX_HOME=$E2E/codex $IC daemon 2>&1 | tee $E2E/daemon.log"
 sleep 1
 
@@ -82,5 +82,5 @@ if [ -n "$real_claude" ]; then
 fi
 
 echo "== $pass passed, $fail failed"
-[ "${KEEP:-0}" = 1 ] || { tmux kill-session -t $S; tmux -L intercom kill-server 2>/dev/null; pkill -f "$E2E/codex/packages" 2>/dev/null || true; }
+[ "${KEEP:-0}" = 1 ] || { tmux kill-session -t "=$S"; tmux -L intercom kill-server 2>/dev/null; pkill -f "$E2E/codex/packages" 2>/dev/null || true; }
 [ $fail -eq 0 ]

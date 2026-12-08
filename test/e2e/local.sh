@@ -35,7 +35,7 @@ pkill -f "$(cd /tmp && pwd -P)/intercom-e2e/codex/packages" 2>/dev/null || true
 sleep 1
 rm -rf "$E2E"
 sh "$HERE/env.sh"
-tmux kill-session -t $S 2>/dev/null || true
+tmux kill-session -t "=$S" 2>/dev/null || true
 tmux new-session -d -s $S -n daemon "INTERCOM_HOME=$E2E/home $IC daemon 2>&1 | tee $E2E/daemon.log"
 sleep 1
 
@@ -118,5 +118,5 @@ tmux respawn-window -k -t $S:daemon "INTERCOM_HOME=$E2E/home $IC daemon 2>&1 | t
 icx sessions | grep -q alpha && ok "sessions survive daemon restart" || bad "sessions after restart"
 
 echo "== $pass passed, $fail failed"
-[ "${KEEP:-0}" = 1 ] || { tmux kill-session -t $S; pkill -f "$E2E/codex/packages" 2>/dev/null || true; }
+[ "${KEEP:-0}" = 1 ] || { tmux kill-session -t "=$S"; pkill -f "$E2E/codex/packages" 2>/dev/null || true; }
 [ $fail -eq 0 ]
