@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -86,6 +87,29 @@ func agentEnv(home string) []string {
 	return env
 }
 
+// maxRunLine is the longest output line a headless run may print (§7.9).
+const maxRunLine = 64 * 1024 * 1024
+
+// readRunLines is the one line reader of a headless run (§7.9): it passes each
+// stdout line to onLine in order and returns everything read, newline-terminated.
+// A line longer than max ends reading with an error.
+func readRunLines(r io.Reader, max int, onLine func([]byte)) ([]byte, error) {
+	var all bytes.Buffer
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, min(64*1024, max)), max)
+	for sc.Scan() {
+		line := sc.Bytes()
+		all.Write(line)
+		all.WriteByte('\n')
+		onLine(line)
+	}
+	if err := sc.Err(); err != nil {
+		_, _ = io.Copy(io.Discard, r)
+		return all.Bytes(), err
+	}
+	return all.Bytes(), nil
+}
+
 // headlessRun tracks one daemon-started agent process.
 type headlessRun struct {
 	cmd   *exec.Cmd
@@ -124,20 +148,23 @@ func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) err
 	timer := time.AfterFunc(timeout, func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
 
 	go func() {
-		sc := bufio.NewScanner(stdoutPipe)
-		sc.Buffer(make([]byte, 1024*1024), 64*1024*1024)
-		for sc.Scan() {
-			line := sc.Bytes()
-			stdout.Write(line)
-			stdout.WriteByte('\n')
+		out, rerr := readRunLines(stdoutPipe, maxRunLine, func(line []byte) {
 			if h.idFromLine != nil && strings.HasPrefix(sessionID, "pending-") {
 				if id := h.idFromLine(line); id != "" {
 					d.rekeySession(sessionID, id)
 					sessionID = id
 				}
 			}
+		})
+		stdout.Write(out)
+		if rerr != nil {
+			// A line over the limit ends reading; the run gets no text (§7.9).
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		}
 		werr := cmd.Wait()
+		if rerr != nil && werr == nil {
+			werr = rerr
+		}
 		timedOut := !timer.Stop()
 		text := ""
 		if werr == nil {

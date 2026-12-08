@@ -212,8 +212,8 @@ var tools = []map[string]any{
 		"want_reply": prop("boolean", "Ask for a reply (default true)."),
 		"wait":       prop("boolean", "Block until the reply arrives (default true)."),
 		"wait_s":     prop("integer", "Max seconds to block (default 50, max 600)."),
-		"spawn": map[string]any{"type": "object", "description": "Start a new headless session instead: {agent: claude|codex, cwd: path}.",
-			"properties": map[string]any{"agent": prop("string", "claude or codex"), "cwd": prop("string", "absolute path")}},
+		"spawn": map[string]any{"type": "object", "description": "Start a new headless session instead: {agent: claude|codex|gemini|opencode, cwd: path}.",
+			"properties": map[string]any{"agent": prop("string", "claude, codex, gemini or opencode"), "cwd": prop("string", "absolute path")}},
 	}, []string{"to", "prompt"}),
 	tool("await", "Wait for the reply to a message you sent.", map[string]any{
 		"id":     prop("string", "Message id from send."),

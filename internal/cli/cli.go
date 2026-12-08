@@ -38,7 +38,7 @@ const usage = `intercom — let Claude Code and Codex sessions message each othe
 Usage:
   intercom sessions [--machine M] [--json]   list sessions you can message
   intercom send <to> <prompt|-> [--wait] [--timeout 30m] [--no-reply] [--ttl 24h]
-               [--spawn-agent claude|codex --spawn-cwd DIR]
+               [--spawn-agent claude|codex|gemini|opencode --spawn-cwd DIR]
   intercom status <id>                        message status and reply
   intercom inbox [<session>]                  messages waiting for a session
   intercom name <new>                         rename the current session
