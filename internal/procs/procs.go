@@ -89,3 +89,13 @@ func info(pid int) (int, string) {
 	ppid, _ := strconv.Atoi(s[:i])
 	return ppid, strings.TrimSpace(s[i:])
 }
+
+// Ancestors returns the process itself and its ancestors, nearest first.
+func Ancestors(pid int) []int {
+	var pids []int
+	for pid > 1 && len(pids) < 32 {
+		pids = append(pids, pid)
+		pid, _ = info(pid)
+	}
+	return pids
+}

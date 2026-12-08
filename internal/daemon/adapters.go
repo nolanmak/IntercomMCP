@@ -132,8 +132,15 @@ func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) err
 			stdout.WriteByte('\n')
 			if h.idFromLine != nil && strings.HasPrefix(sessionID, "pending-") {
 				if id := h.idFromLine(line); id != "" {
-					d.rekeySession(sessionID, id)
-					sessionID = id
+					d.mu.Lock()
+					if cur := d.sessions[sessionID]; cur != nil && d.headless[sessionID] == run {
+						if err := d.rekeySession(cur, *cur, id, 0); err == nil {
+							sessionID = id
+						} else {
+							d.logf("re-key headless session: %v", err)
+						}
+					}
+					d.mu.Unlock()
 				}
 			}
 		}
@@ -156,6 +163,11 @@ func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) err
 		if cur == nil {
 			return
 		}
+		if strings.HasPrefix(sessionID, "pending-") && cur.InFlight == run.msgID {
+			d.failInFlight(cur, protocol.SpawnFailed, "agent exited without registering a session id")
+			d.forget(cur, "agent exited without registering a session id")
+			return
+		}
 		if cur.InFlight == run.msgID {
 			if timedOut {
 				d.failInFlight(cur, protocol.TurnTimeout, "headless run exceeded headless_timeout")
@@ -174,27 +186,37 @@ func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) err
 	return nil
 }
 
-// rekeySession renames a provisional Codex spawn id to its real thread id.
-func (d *Daemon) rekeySession(oldID, newID string) {
-	d.mu.Lock()
-	defer d.mu.Unlock()
-	se := d.sessions[oldID]
-	if se == nil {
-		return
+// rekeySession moves a session and its messages to the canonical id. Caller holds mu.
+func (d *Daemon) rekeySession(se *Session, next Session, newID string, pid int, messages ...*Msg) error {
+	oldID := se.SessionID
+	if other := d.sessions[newID]; other != nil && other != se {
+		if other.live() && other.AgentPID > 0 && other.AgentPID != pid {
+			return fmt.Errorf("session %s is already live", newID)
+		}
+		if other.State == StateRunningHeadless {
+			d.preemptHeadless(other)
+		}
+		d.forget(other, "session replaced by re-key")
+	}
+	next.SessionID = newID
+	if err := d.st.writeSession(&next, oldID, messages...); err != nil {
+		return err
+	}
+	*se = next
+	if oldID == newID {
+		d.syncSession(se)
+		return nil
 	}
 	delete(d.sessions, oldID)
-	_ = d.st.deleteSession(oldID)
-	se.SessionID = newID
 	d.sessions[newID] = se
 	if run := d.headless[oldID]; run != nil {
 		delete(d.headless, oldID)
 		d.headless[newID] = run
 	}
-	_, _ = d.st.db.Exec(`UPDATE messages SET party=? WHERE dir='in' AND party=?`, newID, oldID)
-	_ = d.st.saveSession(se)
 	if d.transport != nil {
 		d.transport.SyncSessions(false, []protocol.SessionInfo{d.info(se)}, []string{oldID})
 	}
+	return nil
 }
 
 // preemptHeadless kills a headless run because a human resumed the session (§6.3).

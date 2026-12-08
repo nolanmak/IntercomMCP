@@ -38,10 +38,11 @@ type Party struct {
 	SessionID string `json:"session_id,omitempty"`
 }
 
-// Spawn asks the target device to start a new headless session (§7.9).
+// Spawn asks the target device to start a new session (§7.9).
 type Spawn struct {
-	Agent string `json:"agent"`
-	Cwd   string `json:"cwd"`
+	Agent   string `json:"agent"`
+	Cwd     string `json:"cwd"`
+	Visible bool   `json:"visible,omitempty"`
 }
 
 // Envelope is one message (§7.1).

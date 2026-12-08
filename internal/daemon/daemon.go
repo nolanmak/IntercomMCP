@@ -22,6 +22,7 @@ import (
 
 // Session states (§6.3).
 const (
+	StateStarting        = "starting"
 	StateIdle            = "idle"
 	StateBusy            = "busy"
 	StateDormant         = "dormant"
@@ -38,6 +39,11 @@ type Session struct {
 	Origin         string `json:"origin"`
 	State          string `json:"state"`
 	AgentPID       int    `json:"agent_pid"`
+	Visible        bool   `json:"visible,omitempty"`
+	SpawnToken     string `json:"spawn_token,omitempty"`
+	SpawnDeadline  int64  `json:"spawn_deadline,omitempty"`
+	TmuxName       string `json:"tmux_name,omitempty"`
+	TmuxPanePID    int    `json:"tmux_pane_pid,omitempty"`
 	TmuxSocket     string `json:"tmux_socket,omitempty"`
 	TmuxPane       string `json:"tmux_pane,omitempty"`
 	TranscriptPath string `json:"transcript_path,omitempty"`
@@ -94,6 +100,7 @@ type Daemon struct {
 	// adapters (replaceable in tests)
 	runCodexQueue    func(home, sessionID, text string) error
 	runOpencodeQueue func(url, password, sessionID, text string) error
+	tmuxCommand      func(...string) ([]byte, error)
 	runTmux          func(socket, pane, text string) error
 	startHeadless    func(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) error
 }
@@ -135,6 +142,7 @@ func New(cfg *config.Config, logger *log.Logger) (*Daemon, error) {
 	d.runCodexQueue = runCodexQueue
 	d.runOpencodeQueue = runOpencodeQueue
 	d.runTmux = runTmux
+	d.tmuxCommand = tmuxCommand
 	d.startHeadless = startHeadlessRun
 	return d, nil
 }

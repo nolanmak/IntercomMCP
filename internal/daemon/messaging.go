@@ -107,6 +107,9 @@ func (d *Daemon) buildPrompt(sender *Session, req sockapi.Request) (*protocol.En
 		if err != nil {
 			return nil, false, &protocol.Failure{Reason: "bad_address", Detail: err.Error()}
 		}
+		if req.Spawn.Visible && ((machine != "" && machine != d.cfg.Machine) || (login != "" && login != d.cfg.Login)) {
+			return nil, false, visibleRemoteFailure()
+		}
 		if f := d.checkLogin(login); f != nil {
 			return nil, false, f
 		}
@@ -163,6 +166,9 @@ func (d *Daemon) AcceptFromHub(env *protocol.Envelope) {
 // acceptInbound puts an envelope addressed to this device into a session
 // inbox, or applies a reply. Caller holds mu. Returns a failure to report.
 func (d *Daemon) acceptInbound(env *protocol.Envelope, viaHub bool) *protocol.Failure {
+	if env.Spawn != nil && env.Spawn.Visible && (viaHub || env.To.Machine != d.cfg.Machine) {
+		return visibleRemoteFailure()
+	}
 	if err := env.Validate(); err != nil {
 		return &protocol.Failure{Reason: protocol.TooLarge, Detail: err.Error()}
 	}
@@ -179,6 +185,9 @@ func (d *Daemon) acceptInbound(env *protocol.Envelope, viaHub bool) *protocol.Fa
 	pol := d.pol.Get()
 	var se *Session
 	if env.Spawn != nil {
+		if env.Spawn.Visible {
+			return d.acceptVisible(env)
+		}
 		cwd, err := pol.CheckSpawn(env.Spawn.Cwd)
 		if err != nil {
 			reason := protocol.RejectedByPolicy
@@ -280,7 +289,7 @@ func (d *Daemon) deliverAll() {
 			continue
 		}
 		if se.State == StateDormant {
-			if !pol.ResumeDormant && m.Env.Spawn == nil {
+			if m.Env.Spawn == nil && (!pol.ResumeDormant || strings.HasPrefix(se.SessionID, "pending-")) {
 				continue
 			}
 			// A closed Codex TUI often leaves its thread loaded in Codex's
@@ -428,6 +437,9 @@ func (d *Daemon) handleReply(req sockapi.Request) *sockapi.Response {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	se := d.caller(req.Caller)
+	if se != nil && se.State == StateStarting {
+		return errResp("not_ready", "visible session is still starting")
+	}
 	if se == nil {
 		return errResp("no_session", "this process is not in a registered session (run `intercom setup` to install hooks)")
 	}
@@ -561,6 +573,12 @@ func (d *Daemon) view(id string) *sockapi.MessageView {
 	}
 	v := &sockapi.MessageView{ID: id, Status: out.Status, Done: protocol.Terminal(out.Status, out.WantReply),
 		Reply: out.Reply, SpawnedAddress: out.Spawned, To: out.Env.To.FullAddress()}
+	if out.Env.Spawn != nil && out.Env.Spawn.Visible && out.Spawned != "" {
+		a, err := protocol.ParseAddress(out.Spawned)
+		if err == nil {
+			v.Attach = "intercom attach " + a.Ref
+		}
+	}
 	if out.FailReason != "" {
 		v.Failure = &protocol.Failure{Reason: out.FailReason, Detail: out.FailDetail}
 	}
@@ -621,6 +639,9 @@ func (d *Daemon) handlePeek(req sockapi.Request) *sockapi.Response {
 		}
 		se, _ = d.resolveLocal("", a.Ref)
 	}
+	if se != nil && se.State == StateStarting {
+		return errResp("not_ready", "visible session is still starting")
+	}
 	if se == nil {
 		return errResp("no_session", "no session (run inside an agent session or name one)")
 	}
@@ -638,6 +659,9 @@ func (d *Daemon) maintain() {
 	pol := d.pol.Get()
 	now := d.now()
 	for _, se := range d.sessions {
+		if se.State == StateStarting && now.Unix() >= se.SpawnDeadline {
+			d.expireVisible(se)
+		}
 		if se.InFlight != "" && se.live() && se.InFlightSince > 0 &&
 			now.Sub(time.Unix(se.InFlightSince, 0)) > pol.TurnTimeoutD() {
 			d.logf("session %s: turn watchdog fired for %s", se.Name, se.InFlight)

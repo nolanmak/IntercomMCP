@@ -65,8 +65,9 @@ export interface Party {
   [k: string]: unknown;
 }
 export interface Spawn {
-  agent: "claude" | "codex";
+  agent: "claude" | "codex" | "gemini" | "opencode";
   cwd: string;
+  visible?: boolean;
   [k: string]: unknown;
 }
 export interface Failure {

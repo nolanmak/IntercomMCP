@@ -17,7 +17,7 @@
     "Spawn": {
       "type": "object",
       "required": ["agent", "cwd"],
-      "properties": { "agent": { "enum": ["claude", "codex"] }, "cwd": { "type": "string" } }
+      "properties": { "agent": { "enum": ["claude", "codex", "gemini", "opencode"] }, "cwd": { "type": "string" }, "visible": { "type": "boolean" } }
     },
     "Envelope": {
       "type": "object",

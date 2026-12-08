@@ -83,9 +83,15 @@ func openStore(path string) (*store, error) {
 	return &store{db: db}, nil
 }
 
-func (s *store) saveSession(se *Session) error {
+type sqlExecutor interface {
+	Exec(string, ...any) (sql.Result, error)
+}
+
+func (s *store) saveSession(se *Session) error { return saveSession(s.db, se) }
+
+func saveSession(db sqlExecutor, se *Session) error {
 	b, _ := json.Marshal(se)
-	_, err := s.db.Exec(`INSERT INTO sessions(session_id,data) VALUES(?,?)
+	_, err := db.Exec(`INSERT INTO sessions(session_id,data) VALUES(?,?)
 	  ON CONFLICT(session_id) DO UPDATE SET data=excluded.data`, se.SessionID, string(b))
 	return err
 }
@@ -137,13 +143,15 @@ func b2i(b bool) int {
 	return 0
 }
 
-func (s *store) putMsg(m *Msg) error {
+func (s *store) putMsg(m *Msg) error { return putMsg(s.db, m) }
+
+func putMsg(db sqlExecutor, m *Msg) error {
 	env, _ := json.Marshal(m.Env)
 	m.Updated = time.Now().Unix()
 	if m.Created == 0 {
 		m.Created = m.Updated
 	}
-	_, err := s.db.Exec(`INSERT INTO messages(`+msgCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err := db.Exec(`INSERT INTO messages(`+msgCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 	  ON CONFLICT(id,dir) DO UPDATE SET kind=excluded.kind, env=excluded.env, status=excluded.status,
 	  fail_reason=excluded.fail_reason, fail_detail=excluded.fail_detail, party=excluded.party, thread=excluded.thread,
 	  want_reply=excluded.want_reply, wait=excluded.wait, reply=excluded.reply, replied_explicit=excluded.replied_explicit,
@@ -189,4 +197,30 @@ func (s *store) count(where string, args ...any) int {
 func (s *store) purge(before int64) {
 	_, _ = s.db.Exec(`DELETE FROM messages WHERE updated < ?`, before)
 	_, _ = s.db.Exec(`DELETE FROM hub_status_seen WHERE created < ?`, before)
+}
+
+// writeSession atomically persists a reservation or join, including any re-key.
+func (s *store) writeSession(se *Session, oldID string, messages ...*Msg) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if se.SessionID != oldID {
+		if _, err = tx.Exec(`DELETE FROM sessions WHERE session_id=?`, oldID); err != nil {
+			return err
+		}
+		if _, err = tx.Exec(`UPDATE messages SET party=? WHERE party=?`, se.SessionID, oldID); err != nil {
+			return err
+		}
+	}
+	if err = saveSession(tx, se); err != nil {
+		return err
+	}
+	for _, m := range messages {
+		if err = putMsg(tx, m); err != nil {
+			return err
+		}
+	}
+	return tx.Commit()
 }

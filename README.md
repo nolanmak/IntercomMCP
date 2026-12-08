@@ -89,6 +89,7 @@ The official hub (`https://intercom-hub.nolanmak7.workers.dev`, the default) cur
 receive = true                     # master switch
 resume_dormant = true              # allow headless resume of closed sessions
 spawn_roots = ["~/code"]           # where spawn may start sessions (default: nowhere)
+max_visible = 4                    # concurrent visible sessions on this device
 headless_permission_mode = "default"   # default (read-only) | edits | bypass
 [deny]
 cwd = ["~/finance/**"]             # these sessions never receive messages
@@ -96,12 +97,23 @@ cwd = ["~/finance/**"]             # these sessions never receive messages
 
 A file that fails to parse turns receiving off.
 
+## Visible sessions
+
+Use `intercom send --spawn-agent claude --spawn-cwd /path/to/project --visible "Your prompt"`
+to start a local Claude or Codex session in tmux 3.2 or newer. The command prints the session's
+`intercom attach` command. Typing in the attached pane takes over the current turn. Use
+`intercom forget <session>` to remove the session and close its pane.
+
+Claude needs to trust the project directory before launch. Visible sessions use non-prompting
+permission flags. Claude supports `default` and `bypass`, and Codex also supports `edits`.
+
 ## Security, in plain words
 
 Anything that can send prompts into your agent sessions can effectively run code on your machines — your sessions do what they're asked, with whatever permissions they have.
 
 - In v1, **whoever operates the hub you sign in to can inject prompts into your sessions**, and the hub sees message text while delivering it (it's deleted once delivered, or after the TTL). If that isn't acceptable, [run your own hub](docs/self-host.md); it's one `wrangler deploy`. Device signing that removes this trust is planned (spec §10.3).
 - Messages are only accepted from your own GitHub account's devices, and each machine re-checks that locally.
+- Anyone with access to your OS account can attach to a visible session. In `bypass` mode, the agent can act without asking until it exits or you forget the session.
 - Use `[deny] cwd` for sessions that should never take outside instructions, and keep `headless_permission_mode` at `default` unless you need more.
 
 ## Development
