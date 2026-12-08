@@ -22,6 +22,7 @@ const CLISessionID = "cli"
 
 // hookPayload is the subset of Claude/Codex hook JSON we use.
 type hookPayload struct {
+	Prompt               string `json:"prompt"`
 	SessionID            string `json:"session_id"`
 	TranscriptPath       string `json:"transcript_path"`
 	Cwd                  string `json:"cwd"`
@@ -49,7 +50,21 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 	defer d.mu.Unlock()
 	now := d.now().Unix()
 	se := d.sessions[p.SessionID]
+	if se != nil && se.State == StateForgotten &&
+		(req.Event == "SessionEnd" || (se.SpawnToken != "" &&
+			(req.Event != "SessionStart" || req.Caller.SpawnToken == se.SpawnToken))) {
+		return &sockapi.Response{OK: true, SessionID: p.SessionID}
+	}
 	pid := req.Caller.AgentPID
+	if candidate := d.visibleMatch(req, p); candidate != nil {
+		if err := d.joinVisible(candidate, p.SessionID, pid, p.TranscriptPath, false); err != nil {
+			d.expireVisibleWithReason(candidate, err.Error())
+			return errResp(protocol.SpawnFailed, err.Error())
+		}
+		se = candidate
+	} else if se != nil && se.State == StateStarting {
+		return &sockapi.Response{OK: true}
+	}
 	if se != nil {
 		d.logf("event %s %s session=%s state=%s in_flight=%s turn_started=%v hook_time=%d text=%q",
 			req.Agent, req.Event, se.Name, se.State, se.InFlight, se.TurnStarted, req.HookTime, trunc(p.LastAssistantMessage, 300))
@@ -65,8 +80,14 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 		}
 		// One live session per agent pid (§6.3).
 		var inherit string
-		if pid > 0 {
+		var pane Session
+		if pid > 0 && (se == nil || !se.live()) {
 			if prev := d.liveByPID(pid); prev != nil && prev.SessionID != p.SessionID {
+				if prev.Visible {
+					pane = *prev
+					prev.clearPane()
+					prev.SpawnToken = ""
+				}
 				d.endLive(prev)
 				if p.Source == "clear" {
 					// The new conversation keeps the address; the old one is renamed.
@@ -96,7 +117,13 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 		if p.Cwd != "" {
 			se.Cwd = p.Cwd
 		}
-		se.TmuxSocket, se.TmuxPane = parseTmux(req.Tmux), req.TmuxPan
+		if pane.Visible {
+			se.Visible, se.SpawnToken = true, pane.SpawnToken
+			se.TmuxSocket, se.TmuxPane, se.TmuxName = pane.TmuxSocket, pane.TmuxPane, pane.TmuxName
+			se.TmuxPanePID = pane.TmuxPanePID
+		} else if !se.Visible {
+			se.TmuxSocket, se.TmuxPane = parseTmux(req.Tmux), req.TmuxPan
+		}
 		se.AgentHome = req.AgentHome
 		if fi, err := os.Stat(se.TranscriptPath); err == nil {
 			se.TranscriptOff = fi.Size()
@@ -158,7 +185,6 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 			d.endLive(se)
 		}
 	default:
-		return &sockapi.Response{OK: true}
 	}
 	if se != nil {
 		se.LastActivity = now
@@ -207,11 +233,16 @@ func (d *Daemon) ensure(se *Session, req sockapi.Request, p hookPayload) *Sessio
 
 // register creates a new session record.
 func (d *Daemon) register(agent, sessionID, cwd, origin string) *Session {
+	se := d.newSession(agent, sessionID, cwd, origin)
+	d.sessions[sessionID] = se
+	_ = d.st.saveSession(se)
+	return se
+}
+
+func (d *Daemon) newSession(agent, sessionID, cwd, origin string) *Session {
 	now := d.now().Unix()
 	se := &Session{SessionID: sessionID, Agent: agent, Cwd: cwd, Origin: origin, State: StateIdle, Created: now, LastActivity: now}
 	se.Name = d.uniqueName(config.Normalize(filepath.Base(cwd), 36, "session"), sessionID)
-	d.sessions[sessionID] = se
-	_ = d.st.saveSession(se)
 	return se
 }
 
@@ -249,12 +280,21 @@ func shortID(id string) string {
 
 // endLive handles a live session ending: dormant or forgotten (§6.3, §7.6).
 func (d *Daemon) endLive(se *Session) {
+	if se.State == StateForgotten {
+		return
+	}
+	if se.State == StateStarting {
+		d.expireVisible(se)
+		return
+	}
 	if se.InFlight != "" {
 		d.failInFlight(se, protocol.SessionGone, "session ended")
 	}
 	se.AgentPID = 0
 	se.BusySince = 0
 	if d.pol.Get().ResumeDormant {
+		d.killVisible(*se)
+		se.clearPane()
 		se.State = StateDormant
 	} else {
 		d.forget(se, "session ended")
@@ -268,30 +308,52 @@ func (d *Daemon) forget(se *Session, why string) {
 	if se.InFlight != "" {
 		d.failInFlight(se, protocol.SessionGone, why)
 	}
-	for _, m := range d.st.queryMsgs(`dir='in' AND party=? AND status=?`, se.SessionID, protocol.StAtDevice) {
-		d.failIn(m, protocol.SessionGone, why)
-	}
+	d.failInbox(se, why)
+	pane := *se
+	se.clearPane()
 	se.State = StateForgotten
 	se.ForgottenAt = d.now().Unix()
 	se.AgentPID = 0
 	_ = d.st.saveSession(se)
 	d.syncSession(se)
+	d.killVisible(pane)
+}
+
+func (d *Daemon) failInbox(se *Session, why string) {
+	for _, m := range d.st.queryMsgs(`dir='in' AND party=? AND status=?`, se.SessionID, protocol.StAtDevice) {
+		d.failIn(m, protocol.SessionGone, why)
+	}
 }
 
 func (d *Daemon) liveByPID(pid int) *Session {
 	if pid <= 0 {
 		return nil
 	}
+	var match *Session
+	ambiguous := false
 	for _, s := range d.sessions {
-		if s.AgentPID == pid && s.live() {
+		if !s.live() {
+			continue
+		}
+		if s.TmuxPanePID == pid {
 			return s
 		}
+		if s.AgentPID == pid {
+			ambiguous = ambiguous || match != nil
+			match = s
+		}
 	}
-	return nil
+	if ambiguous {
+		return nil
+	}
+	return match
 }
 
 // caller resolves who is asking (§6.5). Returns nil for the cli pseudo-session.
 func (d *Daemon) caller(c sockapi.Caller) *Session {
+	if se := d.startingByToken(c); se != nil && (c.SessionID == "" || c.SessionID == se.SessionID) {
+		return se
+	}
 	if c.SessionID != "" {
 		if se := d.sessions[c.SessionID]; se != nil {
 			return se
@@ -415,15 +477,24 @@ func (d *Daemon) SnapshotSessions() []protocol.SessionInfo {
 
 func (d *Daemon) handleSessions(req sockapi.Request) *sockapi.Response {
 	d.mu.Lock()
-	local := d.localInfos()
-	t := d.transport
+	var local []sockapi.SessionView
+	for _, info := range d.localInfos() {
+		se := d.sessions[info.SessionID]
+		visible := se.Visible
+		view := sockapi.SessionView{SessionInfo: info, Visible: &visible, TmuxSocket: se.TmuxSocket, TmuxPane: se.TmuxPane, InFlight: se.InFlight}
+		if m := d.st.getMsg(se.InFlight, "in"); m != nil {
+			view.InFlightSender = m.Env.From.FullAddress()
+		}
+		local = append(local, view)
+	}
+	t, machine := d.transport, d.cfg.Machine
 	d.mu.Unlock()
 	resp := &sockapi.Response{OK: true, Sessions: local}
-	if t != nil {
+	if t != nil && !req.LocalOnly {
 		if remote, err := t.QuerySessions(5 * time.Second); err == nil {
 			for _, s := range remote {
-				if s.Machine != d.cfg.Machine {
-					resp.Sessions = append(resp.Sessions, s)
+				if s.Machine != machine {
+					resp.Sessions = append(resp.Sessions, sockapi.SessionView{SessionInfo: s})
 				}
 			}
 		} else {
@@ -431,7 +502,7 @@ func (d *Daemon) handleSessions(req sockapi.Request) *sockapi.Response {
 		}
 	}
 	if req.Machine != "" {
-		var f []protocol.SessionInfo
+		var f []sockapi.SessionView
 		for _, s := range resp.Sessions {
 			if s.Machine == req.Machine {
 				f = append(f, s)
@@ -508,7 +579,8 @@ func (d *Daemon) handleReload() *sockapi.Response {
 // checkLiveness treats dead agent pids as SessionEnd (§6.6).
 func (d *Daemon) checkLiveness() {
 	for _, se := range d.sessions {
-		if se.live() && se.AgentPID > 0 && !pidAlive(se.AgentPID) {
+		pid := orInt(se.TmuxPanePID, se.AgentPID)
+		if se.live() && pid > 0 && !pidAlive(pid) {
 			d.logf("session %s (%s): agent pid %d gone", se.Name, se.SessionID, se.AgentPID)
 			d.endLive(se)
 		}
@@ -659,16 +731,19 @@ func lastCompletedTurn(path string, since int64) (string, bool) {
 // reconcileOnStart re-checks state after a daemon restart (§6.6).
 func (d *Daemon) reconcileOnStart() {
 	for _, se := range d.sessions {
+		if se.State == StateStarting {
+			d.recoverVisible(se)
+		}
 		switch {
 		case se.State == StateRunningHeadless:
 			se.State = StateDormant
 			if se.InFlight != "" {
 				d.failInFlight(se, protocol.AdapterError, "daemon restarted during headless run")
 			}
-		case se.live() && !pidAlive(se.AgentPID):
+		case se.live() && !pidAlive(orInt(se.TmuxPanePID, se.AgentPID)):
 			d.endLive(se)
 		case se.live() && se.InFlight != "":
-			if text, ok := lastCompletedTurn(se.TranscriptPath, se.InFlightSince); ok {
+			if text, ok := completedSessionTurn(se); ok {
 				d.turnEnded(se, text)
 				se.State = StateIdle
 			}

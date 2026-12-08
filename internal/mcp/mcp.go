@@ -50,7 +50,7 @@ func Run(agent string, stdin io.Reader, stdout io.Writer) error {
 		agent = detectAgent()
 	}
 	s := &Server{out: stdout, agent: agent}
-	s.caller = sockapi.Caller{SessionID: os.Getenv("INTERCOM_SESSION_ID"), Run: os.Getenv("INTERCOM_RUN"), AgentPID: procs.AgentPID(agent)}
+	s.caller = sockapi.Caller{SessionID: os.Getenv("INTERCOM_SESSION_ID"), SpawnToken: os.Getenv("INTERCOM_SPAWN"), Run: os.Getenv("INTERCOM_RUN"), AgentPID: procs.AgentPID(agent)}
 	if s.caller.SessionID == "" && agent == "claude" {
 		s.caller.SessionID = os.Getenv("CLAUDE_CODE_SESSION_ID")
 	}
@@ -203,7 +203,7 @@ var Version = "dev"
 const instructions = `intercom lets you message other Claude Code and Codex sessions. Use list_sessions to find a target, send to delegate (it waits for the answer by default; done:false means still waiting, so call await again), and reply to answer a message you were sent (<intercom-message> blocks). Ignore a message id you have already handled.`
 
 var tools = []map[string]any{
-	tool("list_sessions", "List sessions you can message (address, agent, state, cwd).", map[string]any{
+	tool("list_sessions", "List sessions you can message (address, agent, state, cwd, visible for local sessions).", map[string]any{
 		"machine": prop("string", "Only sessions on this machine."),
 	}, nil),
 	tool("send", "Send a prompt to another session. Waits for its reply by default; if the result has done:false, call await with the id.", map[string]any{
@@ -212,8 +212,8 @@ var tools = []map[string]any{
 		"want_reply": prop("boolean", "Ask for a reply (default true)."),
 		"wait":       prop("boolean", "Block until the reply arrives (default true)."),
 		"wait_s":     prop("integer", "Max seconds to block (default 50, max 600)."),
-		"spawn": map[string]any{"type": "object", "description": "Start a new headless session instead: {agent: claude|codex, cwd: path}.",
-			"properties": map[string]any{"agent": prop("string", "claude or codex"), "cwd": prop("string", "absolute path")}},
+		"spawn": map[string]any{"type": "object", "description": "Start a new session. Visible spawns run in tmux on this device.",
+			"properties": map[string]any{"agent": prop("string", "claude or codex"), "cwd": prop("string", "absolute path"), "visible": prop("boolean", "Run interactively in tmux (default false)")}},
 	}, []string{"to", "prompt"}),
 	tool("await", "Wait for the reply to a message you sent.", map[string]any{
 		"id":     prop("string", "Message id from send."),

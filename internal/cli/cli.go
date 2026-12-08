@@ -38,7 +38,8 @@ const usage = `intercom — let Claude Code and Codex sessions message each othe
 Usage:
   intercom sessions [--machine M] [--json]   list sessions you can message
   intercom send <to> <prompt|-> [--wait] [--timeout 30m] [--no-reply] [--ttl 24h]
-               [--spawn-agent claude|codex --spawn-cwd DIR]
+               [--spawn-agent claude|codex --spawn-cwd DIR [--visible]]
+  intercom attach <session>                  attach to a session pane
   intercom status <id>                        message status and reply
   intercom inbox [<session>]                  messages waiting for a session
   intercom name <new>                         rename the current session
@@ -88,6 +89,8 @@ func Main(args []string) int {
 		return cmdSessions(rest)
 	case "send":
 		return cmdSend(rest)
+	case "attach":
+		return cmdAttach(rest)
 	case "status":
 		return cmdStatus(rest)
 	case "inbox":
@@ -180,7 +183,7 @@ func runDaemon() int {
 
 // callerFromEnv lets CLI commands run inside an agent session act as it.
 func callerFromEnv() sockapi.Caller {
-	c := sockapi.Caller{SessionID: os.Getenv("INTERCOM_SESSION_ID"), Run: os.Getenv("INTERCOM_RUN")}
+	c := sockapi.Caller{SessionID: os.Getenv("INTERCOM_SESSION_ID"), SpawnToken: os.Getenv("INTERCOM_SPAWN"), Run: os.Getenv("INTERCOM_RUN")}
 	if c.SessionID == "" {
 		c.SessionID = os.Getenv("CLAUDE_CODE_SESSION_ID")
 	}
@@ -254,7 +257,12 @@ func cmdSend(args []string) int {
 	ttl := fs.Duration("ttl", 24*time.Hour, "")
 	spawnAgent := fs.String("spawn-agent", "", "")
 	spawnCwd := fs.String("spawn-cwd", "", "")
-	if fs.Parse(reorder(args, map[string]bool{"wait": true, "no-reply": true})) != nil {
+	visible := fs.Bool("visible", false, "")
+	if fs.Parse(reorder(args, map[string]bool{"wait": true, "no-reply": true, "visible": true})) != nil {
+		return 2
+	}
+	if (*spawnAgent == "") != (*spawnCwd == "") || (*visible && *spawnAgent == "") {
+		fmt.Fprintln(os.Stderr, "--spawn-agent and --spawn-cwd are required together for a spawn")
 		return 2
 	}
 	if fs.NArg() < 2 && !(fs.NArg() == 1 && *spawnAgent != "") {
@@ -272,7 +280,7 @@ func cmdSend(args []string) int {
 	want := !*noReply
 	req := sockapi.Request{Op: sockapi.OpSend, Caller: callerFromEnv(), To: to, Prompt: prompt, WantReply: &want, TTLS: int(ttl.Seconds())}
 	if *spawnAgent != "" {
-		req.Spawn = &protocol.Spawn{Agent: *spawnAgent, Cwd: *spawnCwd}
+		req.Spawn = &protocol.Spawn{Agent: *spawnAgent, Cwd: *spawnCwd, Visible: *visible}
 	}
 	resp, err := sockapi.Call(req, 30*time.Second)
 	if err != nil {
@@ -286,6 +294,9 @@ func cmdSend(args []string) int {
 	id := resp.Message.ID
 	if !*wait {
 		fmt.Println(id)
+		if resp.Message.Attach != "" {
+			fmt.Println(resp.Message.Attach)
+		}
 		if resp.Message.Status == protocol.StFailed {
 			fmt.Fprintln(os.Stderr, "failed:", failStr(resp.Message.Failure))
 			return 1
@@ -333,6 +344,9 @@ func failStr(f *protocol.Failure) string {
 }
 
 func printResult(v *sockapi.MessageView) int {
+	if v.Attach != "" {
+		fmt.Println(v.Attach)
+	}
 	switch v.Status {
 	case protocol.StReplied:
 		fmt.Println(v.Reply)
@@ -367,6 +381,9 @@ func cmdStatus(args []string) int {
 	}
 	v := resp.Message
 	fmt.Printf("id:      %s\nto:      %s\nstatus:  %s\n", v.ID, v.To, v.Status)
+	if v.Attach != "" {
+		fmt.Println(v.Attach)
+	}
 	if v.SpawnedAddress != "" {
 		fmt.Printf("spawned: %s\n", v.SpawnedAddress)
 	}

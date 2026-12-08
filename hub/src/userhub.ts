@@ -1,6 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 import type { Env } from "./index";
 import { errorResponse, json, NAME_RE, parseToken, randomSecret, sha256, timingSafeEqual, ulid } from "./util";
+import type { Spawn } from "./protocol.gen";
 import { validateFrame } from "./protocol";
 
 // Protocol shapes (spec §7.1, §9.2). Kept minimal: the hub only reads routing fields.
@@ -20,7 +21,7 @@ interface Envelope {
   in_reply_to?: string;
   ttl_s: number;
   expires_at?: string;
-  spawn?: { agent: string; cwd: string } | null;
+  spawn?: Spawn | null;
   body: string;
   [k: string]: unknown;
 }

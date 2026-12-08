@@ -41,9 +41,10 @@ const (
 // Caller identifies who is asking: a session id, an agent pid, or neither
 // (the device's cli pseudo-session).
 type Caller struct {
-	SessionID string `json:"session_id,omitempty"`
-	AgentPID  int    `json:"agent_pid,omitempty"`
-	Run       string `json:"run,omitempty"` // INTERCOM_RUN of a daemon-started run
+	SessionID  string `json:"session_id,omitempty"`
+	AgentPID   int    `json:"agent_pid,omitempty"`
+	SpawnToken string `json:"spawn_token,omitempty"`
+	Run        string `json:"run,omitempty"` // INTERCOM_RUN of a daemon-started run
 }
 
 // Request is any socket request.
@@ -74,8 +75,9 @@ type Request struct {
 	Text string `json:"text,omitempty"`
 
 	// set_name/forget/revoke/sessions
-	Name    string `json:"name,omitempty"`
-	Machine string `json:"machine,omitempty"`
+	Name      string `json:"name,omitempty"`
+	Machine   string `json:"machine,omitempty"`
+	LocalOnly bool   `json:"local_only,omitempty"`
 
 	// attach: server URL (password in Text)
 	URL string `json:"url,omitempty"`
@@ -91,6 +93,7 @@ type MessageView struct {
 	Done           bool              `json:"done"`
 	Reply          string            `json:"reply,omitempty"`
 	Failure        *protocol.Failure `json:"failure,omitempty"`
+	Attach         string            `json:"attach,omitempty"`
 	SpawnedAddress string            `json:"spawned_address,omitempty"`
 	To             string            `json:"to,omitempty"`
 }
@@ -115,15 +118,25 @@ type Response struct {
 	BlockID   string `json:"block_id,omitempty"`
 	SessionID string `json:"session_id,omitempty"`
 
-	Message  *MessageView           `json:"message,omitempty"`
-	Sessions []protocol.SessionInfo `json:"sessions,omitempty"`
-	Inbox    []InboxItem            `json:"inbox,omitempty"`
-	Address  string                 `json:"address,omitempty"`
-	Login    string                 `json:"login,omitempty"`
-	Hub      string                 `json:"hub,omitempty"`
-	HubState string                 `json:"hub_state,omitempty"`
-	Devices  []Device               `json:"devices,omitempty"`
-	Info     map[string]any         `json:"info,omitempty"`
+	Message  *MessageView   `json:"message,omitempty"`
+	Sessions []SessionView  `json:"sessions,omitempty"`
+	Inbox    []InboxItem    `json:"inbox,omitempty"`
+	Address  string         `json:"address,omitempty"`
+	Login    string         `json:"login,omitempty"`
+	Hub      string         `json:"hub,omitempty"`
+	HubState string         `json:"hub_state,omitempty"`
+	Devices  []Device       `json:"devices,omitempty"`
+	Info     map[string]any `json:"info,omitempty"`
+}
+
+// SessionView adds local-only fields to the wire session summary.
+type SessionView struct {
+	protocol.SessionInfo
+	Visible        *bool  `json:"visible,omitempty"`
+	TmuxSocket     string `json:"tmux_socket,omitempty"`
+	TmuxPane       string `json:"tmux_pane,omitempty"`
+	InFlight       string `json:"in_flight,omitempty"`
+	InFlightSender string `json:"in_flight_sender,omitempty"`
 }
 
 // Device is one of the user's devices (from the hub).

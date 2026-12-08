@@ -25,12 +25,17 @@ type agentProfile struct {
 	// is learned from the run's output (provisional "pending-…" id until then).
 	spawnIDKnown bool
 	// permissions maps headless_permission_mode to CLI flags.
-	permissions map[string][]string
+	permissions        map[string][]string
+	visiblePermissions map[string][]string
 }
 
 var agents = map[string]*agentProfile{
 	"claude": {
 		stopHook: true, transcriptTail: true, spawnIDKnown: true,
+		visiblePermissions: map[string][]string{
+			"default": {"--permission-mode", "dontAsk"},
+			"bypass":  {"--permission-mode", "bypassPermissions"},
+		},
 		permissions: map[string][]string{
 			"default": {"--permission-mode", "default"},
 			"edits":   {"--permission-mode", "acceptEdits"},
@@ -39,6 +44,11 @@ var agents = map[string]*agentProfile{
 	},
 	"codex": {
 		stopHook: true, queue: true,
+		visiblePermissions: map[string][]string{
+			"default": {"-a", "never", "-s", "read-only"},
+			"edits":   {"-a", "never", "-s", "workspace-write"},
+			"bypass":  {"--dangerously-bypass-approvals-and-sandbox"},
+		},
 		permissions: map[string][]string{
 			"default": {"-s", "read-only"},
 			"edits":   {"-s", "workspace-write"},
