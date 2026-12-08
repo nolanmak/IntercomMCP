@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"os/exec"
 	"sync"
 	"time"
 
@@ -27,6 +28,8 @@ const (
 	StateDormant         = "dormant"
 	StateRunningHeadless = "running-headless"
 	StateForgotten       = "forgotten"
+	// StateStarting: a visible spawn launched in tmux that no hook has joined yet (§6.3).
+	StateStarting = "starting"
 )
 
 // Session is one registered agent conversation (§6.3).
@@ -56,6 +59,13 @@ type Session struct {
 	LastActivity   int64  `json:"last_activity"`
 	Created        int64  `json:"created"`
 	ForgottenAt    int64  `json:"forgotten_at,omitempty"`
+
+	// Visible spawns (§7.9).
+	Visible       bool   `json:"visible,omitempty"`
+	TmuxName      string `json:"tmux_name,omitempty"`
+	TmuxPanePID   int    `json:"tmux_pane_pid,omitempty"`
+	SpawnToken    string `json:"spawn_token,omitempty"`
+	SpawnDeadline int64  `json:"spawn_deadline,omitempty"`
 }
 
 func (s *Session) live() bool { return s.State == StateIdle || s.State == StateBusy }
@@ -97,6 +107,9 @@ type Daemon struct {
 	runOpencodeQueue func(url, password, sessionID, text string) error
 	runTmux          func(socket, pane, text string) error
 	startHeadless    func(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) error
+	tmux             tmuxRunner
+	lookPath         func(string) (string, error)
+	ancestors        func(pid int) []int
 }
 
 type subscriber struct {
@@ -138,6 +151,9 @@ func New(cfg *config.Config, logger *log.Logger) (*Daemon, error) {
 	d.runOpencodeQueue = runOpencodeQueue
 	d.runTmux = runTmux
 	d.startHeadless = startHeadlessRun
+	d.tmux = &realTmux{}
+	d.lookPath = exec.LookPath
+	d.ancestors = processAncestors
 	return d, nil
 }
 

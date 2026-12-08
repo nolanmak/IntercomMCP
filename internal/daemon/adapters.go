@@ -248,6 +248,11 @@ func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) err
 func (d *Daemon) rekeySession(oldID, newID string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.rekeyLocked(oldID, newID)
+}
+
+// rekeyLocked is the one re-key (§6.3). Caller holds mu.
+func (d *Daemon) rekeyLocked(oldID, newID string) {
 	se := d.sessions[oldID]
 	if se == nil {
 		return
@@ -260,7 +265,7 @@ func (d *Daemon) rekeySession(oldID, newID string) {
 		delete(d.headless, oldID)
 		d.headless[newID] = run
 	}
-	_, _ = d.st.db.Exec(`UPDATE messages SET party=? WHERE dir='in' AND party=?`, newID, oldID)
+	_, _ = d.st.db.Exec(`UPDATE messages SET party=? WHERE party=?`, newID, oldID)
 	d.ring.alias(oldID, newID)
 	_ = d.st.saveSession(se)
 	if d.transport != nil {

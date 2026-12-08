@@ -50,7 +50,8 @@ func Run(agent string, stdin io.Reader, stdout io.Writer) error {
 		agent = detectAgent()
 	}
 	s := &Server{out: stdout, agent: agent}
-	s.caller = sockapi.Caller{SessionID: os.Getenv("INTERCOM_SESSION_ID"), Run: os.Getenv("INTERCOM_RUN"), AgentPID: procs.AgentPID(agent)}
+	s.caller = sockapi.Caller{SessionID: os.Getenv("INTERCOM_SESSION_ID"), Run: os.Getenv("INTERCOM_RUN"), AgentPID: procs.AgentPID(agent),
+		SpawnToken: os.Getenv("INTERCOM_SPAWN")}
 	if s.caller.SessionID == "" && agent == "claude" {
 		s.caller.SessionID = os.Getenv("CLAUDE_CODE_SESSION_ID")
 	}
@@ -212,8 +213,9 @@ var tools = []map[string]any{
 		"want_reply": prop("boolean", "Ask for a reply (default true)."),
 		"wait":       prop("boolean", "Block until the reply arrives (default true)."),
 		"wait_s":     prop("integer", "Max seconds to block (default 50, max 600)."),
-		"spawn": map[string]any{"type": "object", "description": "Start a new headless session instead: {agent: claude|codex|gemini|opencode, cwd: path}.",
-			"properties": map[string]any{"agent": prop("string", "claude, codex, gemini or opencode"), "cwd": prop("string", "absolute path")}},
+		"spawn": map[string]any{"type": "object", "description": "Start a new session instead: {agent: claude|codex|gemini|opencode, cwd: path, visible?: bool}. visible starts it interactively in tmux on this machine so a human can watch with `intercom attach` (claude and codex); otherwise it runs headless.",
+			"properties": map[string]any{"agent": prop("string", "claude, codex, gemini or opencode"), "cwd": prop("string", "absolute path"),
+				"visible": prop("boolean", "Start interactively in tmux on this machine (same device only).")}},
 	}, []string{"to", "prompt"}),
 	tool("await", "Wait for the reply to a message you sent.", map[string]any{
 		"id":     prop("string", "Message id from send."),
@@ -297,7 +299,7 @@ func (s *Server) call(name string, raw json.RawMessage) (string, bool) {
 	var v any
 	switch name {
 	case "list_sessions":
-		v = map[string]any{"sessions": resp.Sessions, "hub": resp.HubState}
+		v = map[string]any{"sessions": resp.Sessions, "hub": resp.HubState, "visible_session_ids": resp.Visible}
 	case "send", "await":
 		v = resp.Message
 	case "reply":
