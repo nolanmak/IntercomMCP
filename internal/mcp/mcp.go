@@ -215,7 +215,8 @@ var tools = []map[string]any{
 		"wait_s":     prop("integer", "Max seconds to block (default 50, max 600)."),
 		"spawn": map[string]any{"type": "object", "description": "Start a new session instead: {agent: claude|codex|gemini|opencode, cwd: path, visible?: bool}. visible starts it interactively in tmux on this machine so a human can watch with `intercom attach` (claude and codex); otherwise it runs headless.",
 			"properties": map[string]any{"agent": prop("string", "claude, codex, gemini or opencode"), "cwd": prop("string", "absolute path"),
-				"visible": prop("boolean", "Start interactively in tmux on this machine (same device only).")}},
+				"visible": prop("boolean", "Start interactively in tmux on this machine (same device only)."),
+				"model":   prop("string", "Optional model backend for a codex or claude spawn: \"glm\" runs it on GLM 5.3 Uncensored (needs EXPLABS_API_KEY on the target machine).")}},
 	}, []string{"to", "prompt"}),
 	tool("await", "Wait for the reply to a message you sent.", map[string]any{
 		"id":     prop("string", "Message id from send."),

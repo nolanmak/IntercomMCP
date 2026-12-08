@@ -68,6 +68,7 @@ session on one machine to hand a task to a Claude session on another and get the
 | D22 | **Watch is per device.** `intercom watch` shows only this daemon's watch events. No watch event crosses the hub. | Message bodies already cross the hub (R3). Forwarding run text and tool output would add new exposure and need new frames. A cross-device send still shows its `msg.sent` and `reply.received` on the sender's device. |
 | D23 | **Visible spawns use a separate, non-prompting permission mapping** (§7.9). Each `headless_permission_mode` value maps to interactive flags that never stop to ask a human for a tool permission. This covers permission prompts only. Trust and confirmation dialogs are O10. If an agent has no such flags for a mode, a visible spawn of that agent in that mode is refused with `rejected_by_policy`. | Interactive `default` modes prompt, and a visible session is not necessarily watched. A spawn that stops on a prompt nobody answers holds a slot until `turn_timeout`. |
 | D24 | **Visible spawns are same-device only.** The sending daemon refuses `visible: true` with a remote `to`. A receiving daemon refuses any transport-delivered envelope with `visible: true`. | `attach` is a local tmux command. Older daemons would silently ignore `visible` and start a headless run instead. Keeping visible spawns off the hub also means a compromised hub can't open interactive `bypass` sessions (R1). |
+| D25 | **Spawns can run on another model backend** (`spawn.model`, §7.9), e.g. `glm` (GLM 5.3 Uncensored via Experiential Labs) for `codex` or `claude`. intercom sets the provider itself and keeps its own permission flags (`headless_permission_mode`, D23), never a launcher's permission bypass. The API key comes from the target machine's environment or its dotenv file, never from the message, and never appears on a command line. The model is stored on the session, so resumes use it too. | A model behind a launcher that disables every permission check would otherwise get full machine access whatever the policy says. Keys stay on each machine. |
 
 ## 3. Non-goals (v1)
 
@@ -558,6 +559,8 @@ Reply with the intercom `reply` tool, or end your turn and your final message is
 - Resume is only started for `dormant` sessions. If a human resumes the session interactively while a
   headless run is going, the headless run is killed (§6.3 `running-headless`), so the two never keep
   running together. (S5 verifies that resume keeps the `session_id`.)
+
+**Model backends** (`spawn.model`, D25). Known models: `glm` (alias `glm-5.3-uncensored`), for `codex` and `claude`. An unknown model, an unsupported agent or a missing key → `spawn_failed`, checked before anything starts. Codex gets `-c model_provider="explabs"`, the provider settings and `-m glm-5.3-uncensored`, with the key in `EXPLABS_API_KEY`. Claude gets `--model glm-5.3-uncensored` and `ANTHROPIC_BASE_URL`/`ANTHROPIC_API_KEY`. Headless runs pass the key in the process environment. Visible spawns write it to a 0600 file that the prompt wrapper sources and deletes.
 
 **Visible spawn** (`spawn.visible: true`; D21, D23, D24).
 
@@ -1188,6 +1191,7 @@ and answering with `reply`; ignoring a message id already handled (R6); not send
 
 ## Changelog
 
+- v0.7.1 (2026-12-08): D25 model backends (`spawn.model`, `glm`).
 - v0.7 (2026-12-08): watch and visible spawn; designed, not built. Changes by section:
   - Decisions: D19–D24, and D11 gains `visible-spawn`.
   - §3 non-goals clarified and extended; §4 glossary (watch event, visible session, re-key).

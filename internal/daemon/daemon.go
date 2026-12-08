@@ -66,6 +66,8 @@ type Session struct {
 	TmuxPanePID   int    `json:"tmux_pane_pid,omitempty"`
 	SpawnToken    string `json:"spawn_token,omitempty"`
 	SpawnDeadline int64  `json:"spawn_deadline,omitempty"`
+	// Model backend the session runs on (spawn.model); resumes reuse it.
+	Model string `json:"model,omitempty"`
 }
 
 func (s *Session) live() bool { return s.State == StateIdle || s.State == StateBusy }

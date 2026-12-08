@@ -124,11 +124,26 @@ type headlessSpec struct {
 	// result returns the run's final assistant text.
 	result  func(stdout []byte) string
 	cleanup func()
+	env     []string // extra environment (model backend key), never argv
 }
 
 // headlessCommand builds the resume (spawn=false) or spawn command (§7.9).
 func headlessCommand(se *Session, spawn bool, perm []string, text string) (*headlessSpec, error) {
 	h := &headlessSpec{cleanup: func() {}}
+	var modelArgs []string
+	if se.Model != "" {
+		m, err := resolveModel(se.Model)
+		if err != nil {
+			return nil, err
+		}
+		if !m.supports(se.Agent) {
+			return nil, fmt.Errorf("model %s does not support %s", m.ID, se.Agent)
+		}
+		if h.env, err = m.env(se.Agent); err != nil {
+			return nil, err
+		}
+		modelArgs = m.args(se.Agent)
+	}
 	switch se.Agent {
 	case "claude":
 		args := []string{"-p", "--output-format", "stream-json", "--verbose"}
@@ -137,7 +152,7 @@ func headlessCommand(se *Session, spawn bool, perm []string, text string) (*head
 		} else {
 			args = append(args, "--resume", se.SessionID)
 		}
-		args = append(append(args, perm...), text)
+		args = append(append(append(args, modelArgs...), perm...), text)
 		h.cmd = exec.Command(agentBin("claude"), args...)
 		h.result = claudeStreamResult
 	case "codex":
@@ -148,7 +163,7 @@ func headlessCommand(se *Session, spawn bool, perm []string, text string) (*head
 		last := f.Name()
 		f.Close()
 		// exec-level flags must come before the `resume` subcommand, which rejects -s.
-		args := append([]string{"exec", "--json", "--skip-git-repo-check", "-o", last}, perm...)
+		args := append(append([]string{"exec", "--json", "--skip-git-repo-check", "-o", last}, modelArgs...), perm...)
 		if !spawn {
 			args = append(args, "resume", se.SessionID)
 		}

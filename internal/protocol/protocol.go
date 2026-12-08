@@ -45,6 +45,8 @@ type Spawn struct {
 	Cwd   string `json:"cwd"`
 	// Visible starts the agent interactively in tmux (spec §7.9); same-device only (D24).
 	Visible bool `json:"visible,omitempty"`
+	// Model runs a codex or claude spawn on another backend, e.g. "glm" (spec §7.9).
+	Model string `json:"model,omitempty"`
 }
 
 // SpawnAgents are the agents a spawn may name (protocol/schema.json Spawn.agent).
