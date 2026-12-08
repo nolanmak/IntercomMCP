@@ -95,6 +95,24 @@ printf 'spawn_roots = ["%s"]\n' "$(cd "$E2E/work" && pwd -P)" > "$E2E/home/polic
 n=$(nonce SP); r=$(icx send --spawn-agent claude --spawn-cwd "$E2E/work/spawned" "Reply with exactly $n and nothing else." --wait --timeout 5m || true)
 echo "$r" | grep -q "$n" && ok "spawn ($n)" || bad "spawn: $r"
 
+# 7b. Watch: a headless Claude spawn's events arrive in the §7.12 order.
+icx watch --json --no-backfill > "$E2E/watch.jsonl" 2>/dev/null &
+wpid=$!; sleep 1
+n=$(nonce WA); r=$(icx send --spawn-agent claude --spawn-cwd "$E2E/work/spawned" "Reply with exactly $n and nothing else." --wait --timeout 5m || true)
+sleep 1; kill $wpid 2>/dev/null || true
+order=$(python3 - "$E2E/watch.jsonl" <<'PY'
+import json,sys
+evs=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+mid=next((e["msg_id"] for e in evs if e.get("kind")=="msg.sent"),None)
+ks=[]
+for e in evs:
+    if e.get("msg_id")==mid and e["kind"] not in ks: ks.append(e["kind"])
+print(",".join(k for k in ks if not k.startswith("run.") or k in ("run.started","run.ended")))
+PY
+)
+want="msg.sent,session.spawned,msg.received,run.started,run.ended,reply.sent,reply.received"
+[ "$order" = "$want" ] && ok "watch event order ($n)" || bad "watch order: $order"
+
 # 8. Daemon restart keeps sessions.
 tmux respawn-window -k -t $S:daemon "INTERCOM_HOME=$E2E/home $IC daemon 2>&1 | tee -a $E2E/daemon.log"; sleep 2
 icx sessions | grep -q alpha && ok "sessions survive daemon restart" || bad "sessions after restart"

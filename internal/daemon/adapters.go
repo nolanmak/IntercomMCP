@@ -112,8 +112,23 @@ func readRunLines(r io.Reader, max int, onLine func([]byte)) ([]byte, error) {
 
 // headlessRun tracks one daemon-started agent process.
 type headlessRun struct {
-	cmd   *exec.Cmd
-	msgID string
+	cmd       *exec.Cmd
+	msgID     string
+	ready     chan struct{} // closed once run.started is emitted (§7.12 order)
+	started   bool
+	preempted bool
+}
+
+// runStarted emits run.started for a session's new headless run and lets its
+// reader go. Caller holds mu; called right after the hand-over (§7.12 order).
+func (d *Daemon) runStarted(se *Session, m *Msg) {
+	run := d.headless[se.SessionID]
+	if run == nil || run.started {
+		return
+	}
+	run.started = true
+	d.emitFor(se, sockapi.WatchEvent{Kind: "run.started", MsgID: m.ID, Thread: m.Thread})
+	close(run.ready)
 }
 
 // startHeadlessRun resumes a dormant session or spawns a new one (§7.9).
@@ -141,13 +156,22 @@ func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) err
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start %s: %w", se.Agent, err)
 	}
-	run := &headlessRun{cmd: cmd, msgID: m.ID}
+	run := &headlessRun{cmd: cmd, msgID: m.ID, ready: make(chan struct{})}
 	d.headless[se.SessionID] = run
 	sessionID := se.SessionID
+	name, agent, thread := se.Name, se.Agent, m.Thread
+	var norm *normalizer
+	if profile(agent).streams {
+		norm = newNormalizer(agent)
+	}
 	timeout := pol.HeadlessTimeoutD()
 	timer := time.AfterFunc(timeout, func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
 
 	go func() {
+		select {
+		case <-run.ready:
+		case <-time.After(5 * time.Second): // started outside deliverAll (tests)
+		}
 		out, rerr := readRunLines(stdoutPipe, maxRunLine, func(line []byte) {
 			if h.idFromLine != nil && strings.HasPrefix(sessionID, "pending-") {
 				if id := h.idFromLine(line); id != "" {
@@ -155,7 +179,16 @@ func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) err
 					sessionID = id
 				}
 			}
+			if norm != nil {
+				for _, ev := range norm.line(line) {
+					ev.SessionID, ev.Session, ev.Agent, ev.MsgID, ev.Thread = sessionID, name, agent, run.msgID, thread
+					d.ring.emit(ev)
+				}
+			}
 		})
+		if norm != nil && norm.dropped > 0 {
+			d.logf("watch normalizer dropped %d unrecognised %s output lines", norm.dropped, agent)
+		}
 		stdout.Write(out)
 		if rerr != nil {
 			// A line over the limit ends reading; the run gets no text (§7.9).
@@ -176,6 +209,16 @@ func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) err
 		}
 		d.mu.Lock()
 		defer d.mu.Unlock()
+		detail := "ok"
+		switch {
+		case run.preempted:
+			detail = "preempted"
+		case timedOut:
+			detail = "timeout"
+		case text == "":
+			detail = "no_text"
+		}
+		d.ring.emit(sockapi.WatchEvent{Kind: "run.ended", SessionID: sessionID, Session: name, Agent: agent, MsgID: run.msgID, Thread: thread, Detail: detail})
 		cur := d.sessions[sessionID]
 		if d.headless[sessionID] == run {
 			delete(d.headless, sessionID)
@@ -218,6 +261,7 @@ func (d *Daemon) rekeySession(oldID, newID string) {
 		d.headless[newID] = run
 	}
 	_, _ = d.st.db.Exec(`UPDATE messages SET party=? WHERE dir='in' AND party=?`, newID, oldID)
+	d.ring.alias(oldID, newID)
 	_ = d.st.saveSession(se)
 	if d.transport != nil {
 		d.transport.SyncSessions(false, []protocol.SessionInfo{d.info(se)}, []string{oldID})
@@ -231,6 +275,7 @@ func (d *Daemon) preemptHeadless(se *Session) {
 		return
 	}
 	delete(d.headless, se.SessionID)
+	run.preempted = true
 	pid := run.cmd.Process.Pid
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
 	go func() {

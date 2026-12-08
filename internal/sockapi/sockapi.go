@@ -36,6 +36,7 @@ const (
 	OpPing         = "ping"
 	OpReload       = "reload"
 	OpAttach       = "attach" // an agent server to follow (OpenCode)
+	OpWatch        = "watch"  // long-lived watch connection (§6.2, §7.12)
 )
 
 // Caller identifies who is asking: a session id, an agent pid, or neither
@@ -82,7 +83,35 @@ type Request struct {
 
 	// subscribe
 	Channel bool `json:"channel,omitempty"`
+
+	// watch (§7.12): Session is a §5 ref; Backfill nil means true.
+	Session  string `json:"session,omitempty"`
+	Thread   string `json:"thread,omitempty"`
+	Backfill *bool  `json:"backfill,omitempty"`
+	AfterSeq int64  `json:"after_seq,omitempty"`
+	BootID   string `json:"boot_id,omitempty"`
 }
+
+// WatchEvent is one watch event or control frame (§7.12). Control frames
+// (watch.hello, watch.dropped, watch.gap) are never stored in the ring.
+type WatchEvent struct {
+	Seq       int64  `json:"seq,omitempty"`
+	TS        string `json:"ts,omitempty"`
+	SessionID string `json:"session_id,omitempty"`
+	Session   string `json:"session,omitempty"`
+	Agent     string `json:"agent,omitempty"`
+	Kind      string `json:"kind"`
+	MsgID     string `json:"msg_id,omitempty"`
+	Thread    string `json:"thread,omitempty"`
+	Peer      string `json:"peer,omitempty"`
+	Text      string `json:"text,omitempty"`
+	Tool      string `json:"tool,omitempty"`
+	Detail    string `json:"detail,omitempty"`
+	BootID    string `json:"boot_id,omitempty"` // watch.hello only
+}
+
+// Control reports whether the frame is a watch control frame, not an event.
+func (e *WatchEvent) Control() bool { return len(e.Kind) > 6 && e.Kind[:6] == "watch." }
 
 // MessageView is a message's status as returned to senders.
 type MessageView struct {
@@ -212,3 +241,51 @@ func (s *Subscription) Ack(id string) error {
 
 // Close closes the subscription.
 func (s *Subscription) Close() error { return s.conn.Close() }
+
+// WatchConn is an open watch connection (§6.2).
+type WatchConn struct {
+	conn net.Conn
+	r    *bufio.Reader
+}
+
+// Watch opens a watch connection. The first frame is watch.hello, or an error
+// response (returned as an error).
+func Watch(req Request) (*WatchConn, error) {
+	conn, err := net.DialTimeout("unix", config.SocketPath(), 2*time.Second)
+	if err != nil {
+		return nil, ErrNoDaemon
+	}
+	req.Op = OpWatch
+	if err := json.NewEncoder(conn).Encode(req); err != nil {
+		conn.Close()
+		return nil, err
+	}
+	return &WatchConn{conn: conn, r: bufio.NewReaderSize(conn, 64*1024)}, nil
+}
+
+// ErrWatchRefused is a watch the daemon answered with an error response.
+type ErrWatchRefused struct{ Msg string }
+
+func (e *ErrWatchRefused) Error() string { return e.Msg }
+
+// Next blocks for the next frame.
+func (w *WatchConn) Next() (*WatchEvent, error) {
+	line, err := w.r.ReadBytes('\n')
+	if err != nil {
+		return nil, err
+	}
+	var probe struct {
+		Error string `json:"error"`
+	}
+	if json.Unmarshal(line, &probe) == nil && probe.Error != "" {
+		return nil, &ErrWatchRefused{Msg: probe.Error}
+	}
+	var ev WatchEvent
+	if err := json.Unmarshal(line, &ev); err != nil {
+		return nil, err
+	}
+	return &ev, nil
+}
+
+// Close closes the watch.
+func (w *WatchConn) Close() error { return w.conn.Close() }
