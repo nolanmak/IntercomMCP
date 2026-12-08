@@ -617,7 +617,7 @@ Steps:
      - Claude: `--session-id <id> <D23 flags>`. Plain `claude`, never `ic-claude`: its
        dev-channels warning would block a pane nobody is watching.
      - Codex: `<D23 flags>`.
-     - Gemini: `--session-id <id> <D23 flags> -i` (shape confirmed by S6).
+     - Gemini: `--session-id <id> <D23 flags> -i` (candidate command for S6; live verification pending).
    - Store `tmux_socket`, `tmux_pane` and `tmux_pane_pid` from the `-P` output.
    - If `new-session` fails: fail the message with `spawn_failed` (detail = tmux's error), then the
      session goes `forgotten`.
@@ -1116,8 +1116,8 @@ passes.
     - which first-launch dialogs appear in a fresh cwd (workspace trust, bypass confirmation);
     - the time until `SessionStart`.
   - **Exit:** S7 is written up and S6 is written up as pass, fail or not run. An agent that didn't
-    pass keeps its v0.6 output format, gets no `run.*` events, and is refused visible spawn. That
-    doesn't block 4b–4e.
+    pass keeps its v0.6 output format, gets no stream-derived run events, and is refused visible
+    spawn. Stages 4b–4e can proceed.
 - **4b — Streaming headless runs and the protocol change.** D20 for each agent that passed.
   `protocol/schema.json` `Spawn` gains `gemini` and `opencode` in the `agent` enum, and an optional
   `visible` boolean (absent = false; no valid fixture contains `"visible": false`). Go
@@ -1183,7 +1183,7 @@ and answering with `reply`; ignoring a message id already handled (R6); not send
 | O7 | Codex skills directory | §12 step 5 | Stage 3 (does not block Stage 4) |
 | O8 ★ | Gemini: stream format, interactive launch, permission flags, trust dialogs (S6). Gemini is still unverified live (§6.7) | Gemini in 4b, 4c, 4d (not the steps themselves) | 4a; Gemini CLI install + Google login (needs-nolan) |
 | ~~O9~~ | Resolved by S7 (docs/spikes.md). Past text: Claude/Codex: `stream-json` parity, `dontAsk` and the Codex non-prompting flags, the visible launch and join, first-launch dialogs (S7) | 4b, 4c (Claude fixtures), 4d | 4a |
-| ~~O10~~ | Resolved by S7. Claude shows a workspace-trust dialog in an untrusted folder, and trusting a folder covers its subfolders. Codex shows none with `-a never -s …`. Rule: each `spawn_roots` entry must be trusted in Claude once (run `claude` there and accept). `doctor` reads `~/.claude.json` `projects[<root>].hasTrustDialogAccepted`, read-only, and warns per untrusted root. The daemon never writes agent config. Past text: First-launch trust dialogs in a fresh `spawn_roots` cwd. If S6/S7 find them, either pre-trust the cwd in the agent's own config (decided per agent, with the file and key named here), or accept that the first visible spawn in a new directory fails and shows the dialog text in `spawn_failed` | 4d for that agent | 4a result. Note that the timeout kills the pane, so nobody answers the dialog, and every visible spawn in that directory fails the same way, not only the first. Recommended per agent, from S7: pre-trust the cwd if the agent has a documented config key for it; else require a manual one-time step (run the agent once in each spawn root), which `doctor` reports. Codex's "Hooks need review" prompt (§6.4) is the same problem. `doctor` already checks `trusted_hash` |
+| O10 | Resolved for Claude and Codex by S7. Gemini remains open until S6 runs. Claude shows a workspace-trust dialog in an untrusted folder, and trusting a folder covers its subfolders. Codex shows none with `-a never -s …`. Rule: each `spawn_roots` entry must be trusted in Claude once (run `claude` there and accept). `doctor` reads `~/.claude.json` `projects[<root>].hasTrustDialogAccepted`, read-only, and warns per untrusted root. The daemon never writes agent config. Past text: First-launch trust dialogs in a fresh `spawn_roots` cwd. If S6/S7 find them, either pre-trust the cwd in the agent's own config (decided per agent, with the file and key named here), or accept that the first visible spawn in a new directory fails and shows the dialog text in `spawn_failed` | 4d for that agent | 4a result. Note that the timeout kills the pane, so nobody answers the dialog, and every visible spawn in that directory fails the same way, not only the first. Recommended per agent, from S7: pre-trust the cwd if the agent has a documented config key for it; else require a manual one-time step (run the agent once in each spawn root), which `doctor` reports. Codex's "Hooks need review" prompt (§6.4) is the same problem. `doctor` already checks `trusted_hash` |
 
 ★ = load-bearing.
 

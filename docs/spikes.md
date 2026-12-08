@@ -132,5 +132,25 @@ wrapper, `env -u INTERCOM_RUN -u INTERCOM_SESSION_ID INTERCOM_SPAWN=…`, and `r
 
 ## S6 — Gemini: NOT RUN
 
-Gemini CLI is not installed on the test machine and needs a Google login (O8, needs-nolan). Per §14 4a,
-Gemini keeps `-o json`, emits no stream-derived run events and is refused visible spawn until S6 passes.
+The Stage 4a environment has no Gemini CLI on PATH. S6 requires an installed CLI and a Google
+login (O8, needs-nolan). All live checks below are **not run**.
+
+| Check | Evidence to record on a live run |
+|---|---|
+| Streaming parity (D20) | Event names, assistant text, terminal result and errors. Compare exit status, reply and outcome with JSON for success, an unknown session and a tool approval probe. |
+| Visible launch (§7.9) | Match the hook payload's session ID to the requested UUID. Check that `BeforeAgent` and `AfterAgent` both fire, both see the spawn token, and their recorded ancestry includes the pane PID. |
+| Interactive permissions (D23) | Test candidate flags for each mode. Record whether a read, a file edit and a shell call run or are denied without a permission prompt. Confirm `--approval-mode yolo` for bypass. |
+| Fresh workspace trust (O10) | Capture any trust or confirmation dialog before answering it. Record whether the turn and hooks can start without input. |
+
+- Run `spikes/s6_stream_parity.sh` on a signed-in test machine. It keeps stdout, stderr and exit status
+  for each format. Use the raw captures if the printed event summary leaves out a record or payload.
+- Run `spikes/s6_visible.sh '<prompt>' --approval-mode <mode>` separately with the candidates
+  `default`, `auto_edit` and `yolo`. Each run creates a fresh cwd and prints the pane PID and
+  commands to capture, attach and clean up. Ask the agent to read `probe.txt`, create a scratch
+  file with its edit tool, and run a harmless shell command such as `printf S6-TOOL`. Check the
+  captured pane for prompts and use the hook log to confirm turn completion. If a trust dialog
+  blocks the launch, record it before accepting it interactively to continue the permission check.
+  A candidate that prompts for tool permission leaves its D23 cell blank.
+
+Per §14 Stage 4a, Gemini keeps `-o json`, emits no stream-derived run events and is refused
+visible spawn until S6 passes. Stages 4b–4e can proceed.
