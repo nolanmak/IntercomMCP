@@ -139,7 +139,7 @@ func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) err
 	if err != nil {
 		return err
 	}
-	h, err := headlessCommand(se, spawn != nil, perm, protocol.Wrap(&m.Env))
+	h, err := headlessCommand(se, spawn != nil, perm, wrapFor(se.Agent, &m.Env))
 	if err != nil {
 		return err
 	}

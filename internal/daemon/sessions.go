@@ -175,7 +175,7 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 				_ = d.st.putMsg(m)
 				se.LastActivity = now
 				_ = d.st.saveSession(se)
-				return &sockapi.Response{OK: true, Block: protocol.Wrap(&m.Env), BlockID: m.ID, SessionID: se.SessionID}
+				return &sockapi.Response{OK: true, Block: wrapFor(se.Agent, &m.Env), BlockID: m.ID, SessionID: se.SessionID}
 			}
 		}
 	case "SessionEnd":
@@ -435,8 +435,8 @@ func (d *Daemon) localInfos() []protocol.SessionInfo {
 
 // syncSession tells the hub about a session change. Caller holds mu.
 func (d *Daemon) syncSession(se *Session) {
-	if d.transport == nil {
-		return
+	if d.transport == nil || profile(se.Agent).noTools {
+		return // agy sessions are local-only (D31)
 	}
 	if se.State == StateForgotten {
 		d.transport.SyncSessions(false, nil, []string{se.SessionID})
@@ -449,7 +449,13 @@ func (d *Daemon) syncSession(se *Session) {
 func (d *Daemon) SnapshotSessions() []protocol.SessionInfo {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.localInfos()
+	var out []protocol.SessionInfo
+	for _, i := range d.localInfos() {
+		if !profile(i.Agent).noTools { // agy sessions are local-only (D31)
+			out = append(out, i)
+		}
+	}
+	return out
 }
 
 func (d *Daemon) handleSessions(req sockapi.Request) *sockapi.Response {
