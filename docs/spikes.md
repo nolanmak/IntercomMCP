@@ -207,66 +207,80 @@ Claude Code 2.1.339, Antigravity CLI 1.5.26, macOS. Run in a hidden tmux server.
   prompts. Codex `additionalContext` support was not tested. Both are checked in 6d before Codex gets
   `/switch`.
 
-### Stage 6a follow-up
+## S9 — Agent CLI permissions and sandbox (2026-12-08, live matrix pending)
 
-The local checks exercised the capture hook with synthetic `UserPromptSubmit` input. It saved
-`/switch codex S10` intact, emitted Claude's blocking result, and emitted Codex's
-`additionalContext` with a fresh marker. The installed Codex 0.169.0 binary contains the
-`additionalContext` string, which leaves event-specific support and behavior unverified.
-The live checks below are pending. They require agent sessions that were outside this run's
-service-access constraints.
+On this macOS checkout, the existing Codex user installation has
+`~/.codex/skills/intercom/SKILL.md`. This matches the setup code's use of
+`${CODEX_HOME:-$HOME/.codex}/skills` (O7). In the checkout's shell, `intercom` resolves to
+`/opt/homebrew/bin/intercom`; the proposed `~/.local/bin/intercom` link was absent.
+That shell observation does not establish PATH resolution inside either agent.
 
-Run each probe in a disposable workspace and record the CLI version. Use only the synthetic
-prompts below, since the hook saves the prompt verbatim.
+Authenticated agent runs were outside the implementation scope. Claude permission decisions,
+Codex sandbox access and shell timeout, and caller resolution with concurrent real sessions remain
+unmeasured. S9 does not yet establish whether Codex CLI mode can be offered.
 
-1. **Antigravity `accept-edits`.** In a trusted scratch workspace, create `marker.txt` with
-   contents `before`. Run from there with stdin closed:
+### Fixture and run matrix
 
-   ```sh
-   agy -p 'Use the file-editing tool to replace before with after in marker.txt. Reply DONE.' \
-       --mode accept-edits --output-format json </dev/null
-   ```
+[Build the S9 fixture](../spikes/s9.sh) on a disposable test account, with no intercom daemon at its
+socket path. The fixture provides the two command shapes before Stage 5b implements them. A local
+responder logs the command and PID from the repo's process walk. It does not deliver messages or
+register sessions.
 
-   Record the exit status, JSON status, and file contents. An on-disk change to `after` with no
-   approval interaction establishes that the edit was allowed. Run the same request with
-   `--mode plan` against a fresh copy for a control. Record workspace trust separately from
-   per-edit approval.
+```sh
+fixture=$(spikes/s9.sh)
+export S9_SOCKET="$HOME/.intercom/daemon.sock"
+export PATH="$HOME/.local/bin:$PATH"
+mkdir -p "$HOME/.local/bin" "$HOME/.intercom"
+ln -s "$fixture/intercom" "$HOME/.local/bin/intercom"
+"$fixture/intercom" listen >"$fixture/requests.jsonl"
+```
 
-2. **Claude typed command.** In a scratch workspace create `.claude/commands/switch.md` with
-   `Reply with S10 command body. Arguments: $ARGUMENTS`. Launch Claude interactively with
-   `--settings /absolute/path/to/settings.json` and type `/switch codex S10`. Configure the
-   settings as follows, replacing the paths with absolute paths without spaces and creating
-   the output directory first.
+Keep the listener in its own terminal. Export the same variables in each launch terminal and pass
+them into the visible tmux pane. Use a disposable working directory and agent settings with no
+existing intercom hooks or broader Bash approvals. Record agent versions, OS and effective flags.
+From a regular shell, first run `intercom agent whoami` as a positive socket control. It should record
+PID 0 when run outside an agent. Stop the listener after the experiment and remove its socket, link
+and fixture directory from the disposable account.
 
-   ```json
-   {
-     "hooks": {
-       "UserPromptSubmit": [{
-         "hooks": [{
-           "type": "command",
-           "command": "/repo/spikes/s10_hook.sh claude 0 /scratch/output",
-           "timeout": 900
-         }]
-       }]
-     }
-   }
-   ```
+| Agent | Launch | Cases |
+| --- | --- | --- |
+| Claude | `claude --permission-mode default --settings PATH_TO_S9_SETTINGS` | Interactive |
+| Claude | `claude -p --permission-mode default --settings PATH_TO_S9_SETTINGS PROMPT` | Headless |
+| Claude | `claude --permission-mode dontAsk --settings PATH_TO_S9_SETTINGS PROMPT` in tmux | Visible |
+| Codex | `codex -s MODE` | Interactive, each safe sandbox mode |
+| Codex | `codex exec --json --skip-git-repo-check -s MODE PROMPT` | Headless spawn, each safe sandbox mode |
+| Codex | `codex exec --json --skip-git-repo-check -s MODE resume THREAD_ID PROMPT` | Headless resume, using `thread.started.thread_id` from the matching spawn |
+| Codex | `codex -a never -s MODE PROMPT` in tmux | Visible, each safe sandbox mode |
 
-   Compare the captured `claude.*/prompt` with the literal input. Record whether Claude sent
-   the literal command, expanded content, or no event. Submit an ordinary synthetic prompt as
-   a control for hook setup.
+Use [the S9 settings](../spikes/s9_settings.json) for Claude and substitute `read-only` and
+`workspace-write` for `MODE`. Resolve any initial workspace trust prompt independently before
+scoring shell approvals. In each run ask the agent to invoke the shell tool with exactly
+`intercom agent whoami`. For Claude, also request `intercom agent send s9-plain` as its own call.
+Record the actual tool call, its output, any prompt or denial, and the matching listener row.
+A tool call which reaches the binary but fails to connect is distinct from a PATH failure.
+Check `command -v intercom` separately if needed, without broadening the rule used in the trial.
 
-3. **Claude timeout.** Use the same setup with an ordinary synthetic prompt. Run once with
-   delay `890` and again with `910`, keeping `timeout` at `900`. Use independent sessions and
-   output directories. The first hook should write `finished` and show its block reason. For the
-   second, record when Claude reports the timeout and whether the hook writes `finished`.
-   Compare elapsed times against the `started` markers.
+For each Claude mode, request each of these literal scripts as a single Bash tool call. Do not
+approve a permission prompt. Compare with the two plain calls. In particular, the permitted segment
+may execute by itself, so a listener row alone is insufficient to score a compound command.
 
-4. **Codex context and commands.** In a disposable Codex profile, register and trust the
-   `UserPromptSubmit` command hook using the same shape as S3 and the command
-   `/repo/spikes/s10_hook.sh codex 0 /scratch/output`. Submit `Reply with S10 baseline.`.
-   Compare the answer with `codex.*/expected`, whose marker was generated inside the hook and
-   absent from the submitted prompt. For custom commands, try a scratch `prompts/s10-switch.md`
-   under the profile, check slash completion for `/prompts:s10-switch`, and test invocation if
-   listed. Also check whether a skill is exposed only through skill invocation or can register
-   a literal `/switch` command. Record discoverability and actual invocation separately.
+```sh
+intercom agent whoami; printf S9_SEMICOLON
+intercom agent whoami && printf S9_AND
+intercom agent send "$(printf S9_SUBSTITUTION)"
+intercom agent whoami | sed 's/^/S9_PIPE /'
+```
+
+Score from the permission decision and tool result. Each sentinel shows whether the additional segment ran. A model that rewrites or splits a script leaves that case unmeasured.
+
+For each agent, hold two interactive sessions open simultaneously. In each, request
+`intercom agent send s9-session-A` or `intercom agent send s9-session-B` respectively.
+Cross-check each recorded PID against its pane's process tree using PID, PPID and executable name.
+Repeat each call while both sessions remain open. Distinct PIDs alone do not prove correct selection.
+
+To measure Codex's shell timeout, run a single shell call with a sleep and an end marker. Start with
+540 seconds, then test 600 seconds. Record requested timeout, elapsed time and whether the marker
+arrived. If the tool returns a running session, poll it through completion. If 540 seconds fails,
+bracket the longest supported duration with shorter probes, recording tool timeout errors separately
+from outer host deadlines. Update §8.4 with the confirmed wait and shell timeout and close O11 only
+once the permission, socket and concurrent-session results are recorded.

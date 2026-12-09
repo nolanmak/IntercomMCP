@@ -18,6 +18,7 @@ import (
 	"github.com/nolanmak/IntercomMCP/internal/hooks"
 	"github.com/nolanmak/IntercomMCP/internal/mcp"
 	"github.com/nolanmak/IntercomMCP/internal/protocol"
+	"github.com/nolanmak/IntercomMCP/internal/setup"
 	"github.com/nolanmak/IntercomMCP/internal/sockapi"
 )
 
@@ -53,7 +54,8 @@ Usage:
                                               live view of this device's agents
   intercom attach <session>                   open a session's tmux pane (visible spawns)
   intercom login [--hub URL] [--machine NAME] | logout | devices | revoke <machine>
-  intercom setup [--dry-run] [--local] [--no-auto-update] | doctor
+  intercom interface [cli|mcp [claude|codex …]]
+  intercom setup [--interface cli|mcp] [--dry-run] [--local] [--no-auto-update] | doctor
   intercom daemon                             run the daemon (normally via launchd/systemd)
   intercom launch opencode [args]             run OpenCode so intercom can reach it (setup installs ic-opencode)
   intercom mcp [--agent claude|codex|gemini|opencode]  stdio MCP server (registered by setup)
@@ -145,6 +147,8 @@ func Main(args []string) int {
 		return call(LoginFunc, rest)
 	case "logout":
 		return call(LogoutFunc, rest)
+	case "interface":
+		return setup.Interface(rest)
 	case "setup":
 		return call(SetupFunc, rest)
 	case "doctor":

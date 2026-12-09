@@ -93,6 +93,10 @@ type Request struct {
 	Target string `json:"target,omitempty"`
 	Cwd    string `json:"cwd,omitempty"`
 	New    bool   `json:"new,omitempty"`
+	// switch hand-off (§8.6): the session's transcript and permission mode.
+	Handoff        bool   `json:"handoff,omitempty"`
+	Transcript     string `json:"transcript,omitempty"`
+	PermissionMode string `json:"permission_mode,omitempty"`
 
 	// watch (§7.12): Session is a §5 ref; Backfill nil means true.
 	Session  string `json:"session,omitempty"`
@@ -181,6 +185,8 @@ type Response struct {
 	Devices  []Device               `json:"devices,omitempty"`
 	Info     map[string]any         `json:"info,omitempty"`
 	Local    *LocalSession          `json:"local,omitempty"`
+	// Activity: commands a switched target ran (§8.6, D35).
+	Activity []string `json:"activity,omitempty"`
 	// Visible lists this device's visible session ids (sessions op).
 	Visible []string `json:"visible,omitempty"`
 }

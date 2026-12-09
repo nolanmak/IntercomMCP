@@ -3,6 +3,7 @@ package daemon
 import (
 	"encoding/json"
 	"testing"
+	"time"
 
 	"github.com/nolanmak/IntercomMCP/internal/sockapi"
 )
@@ -67,5 +68,21 @@ func TestSwitchHookEligibility(t *testing.T) {
 	d.mu.Unlock()
 	if r := prompt("from codex"); r.Switch != "" {
 		t.Fatal("a handed-over message is not forwarded")
+	}
+}
+
+// Hooks registered twice fire two UserPromptSubmit events for one prompt; only
+// one may forward it, or the target gets the message twice (seen live).
+func TestSwitchDuplicatePromptForwardsOnce(t *testing.T) {
+	d, _ := setup2(t)
+	sw(d, "aaaa1111", "codex")
+	at := time.Now().UnixNano()
+	fire := func(ht int64) string {
+		b, _ := json.Marshal(map[string]any{"session_id": "aaaa1111", "cwd": "/tmp/aaaa1111", "prompt": "continue"})
+		return d.handle(sockapi.Request{Op: sockapi.OpSessionEvent, Agent: "claude", Event: "UserPromptSubmit", Payload: b, HookTime: ht}).Switch
+	}
+	first, second := fire(at), fire(at+50_000)
+	if first != "codex" || second != "" {
+		t.Fatalf("first=%q second=%q", first, second)
 	}
 }

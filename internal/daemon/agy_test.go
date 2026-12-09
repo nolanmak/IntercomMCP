@@ -7,7 +7,11 @@ import (
 
 func TestAgyHeadlessCommands(t *testing.T) {
 	perm, err := permissionArgs("agy", "default")
-	if err != nil || strings.Join(perm, " ") != "--mode plan" {
+	joined := strings.Join(perm, " ")
+	// Read-only: plan mode, plus read-only shell commands allowed so agy can
+	// look around (headless agy auto-denies every unlisted command; seen live).
+	if err != nil || !strings.HasPrefix(joined, "--mode plan --settings ") || !strings.Contains(joined, `command(cat)`) ||
+		strings.Contains(joined, "command(rm)") || strings.Contains(joined, "command(git push)") {
 		t.Fatalf("default perm %v %v", perm, err)
 	}
 	if p, _ := permissionArgs("agy", "bypass"); strings.Join(p, " ") != "--dangerously-skip-permissions" {

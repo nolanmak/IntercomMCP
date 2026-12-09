@@ -59,7 +59,7 @@ func (d *Daemon) handleAsk(req sockapi.Request) *sockapi.Response {
 		return errResp(f.Reason, failText(f))
 	}
 	d.waitTerminal(id, clampWait(req.WaitS))
-	resp := d.viewResp(id)
+	resp := d.viewWithActivity(id)
 	if !d.pol.Get().ResumeDormant {
 		resp.Info = map[string]any{"no_memory": true}
 	}
@@ -86,6 +86,7 @@ func (d *Daemon) askSend(caller *Session, callerKey, target, agent, model, cwd s
 	from := d.selfParty(caller)
 	env := &protocol.Envelope{V: protocol.Version, ID: protocol.NewID(), Kind: protocol.KindPrompt, From: from,
 		WantReply: true, TTLS: protocol.DefaultTTL, CreatedAt: protocol.Now(), Body: req.Prompt}
+	var handoffOff int64 = -1
 	env.Thread = env.ID
 	if caller != nil && caller.InFlight != "" {
 		env.Thread, env.Hops = caller.HandlingThread, caller.HandlingHops+1
@@ -105,11 +106,24 @@ func (d *Daemon) askSend(caller *Session, callerKey, target, agent, model, cwd s
 	} else {
 		d.st.touchThread(callerKey, target, cwd, now)
 	}
+	if req.Handoff && req.Transcript != "" {
+		prev := d.st.historyOff(callerKey, target, cwd)
+		if hist, off, err := renderTranscript(req.Transcript, prev, handoffCap); err == nil {
+			env.Body = handoffPrompt(target, hist, prev == 0, req.Prompt)
+			handoffOff = off
+		}
+	}
 	env.To = d.selfParty(se)
 	out := &Msg{ID: env.ID, Dir: "out", Kind: env.Kind, Env: *env, Status: protocol.StAtDevice, Party: from.SessionID,
 		Thread: env.Thread, WantReply: true, Wait: true, Expires: env.Expiry().Unix()}
 	_ = d.st.putMsg(out)
 	d.st.markAsk(env.ID, now)
+	if req.Handoff && req.PermissionMode != "" {
+		d.st.setAskMode(env.ID, req.PermissionMode)
+	}
+	if handoffOff >= 0 {
+		d.st.setHistoryOff(callerKey, target, cwd, handoffOff)
+	}
 	d.emitParty(out.Party, sockapi.WatchEvent{Kind: "msg.sent", MsgID: env.ID, Thread: env.Thread, Peer: env.To.FullAddress(), Text: env.Body})
 	in := &Msg{ID: env.ID, Dir: "in", Kind: env.Kind, Env: *env, Status: protocol.StAtDevice, Party: se.SessionID,
 		Thread: env.Thread, WantReply: true, Expires: env.Expiry().Unix()}
