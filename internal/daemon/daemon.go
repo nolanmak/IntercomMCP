@@ -11,6 +11,7 @@ import (
 	"log"
 	"net"
 	"os"
+	"os/exec"
 	"sync"
 	"time"
 
@@ -27,6 +28,8 @@ const (
 	StateDormant         = "dormant"
 	StateRunningHeadless = "running-headless"
 	StateForgotten       = "forgotten"
+	// StateStarting: a visible spawn launched in tmux that no hook has joined yet (§6.3).
+	StateStarting = "starting"
 )
 
 // Session is one registered agent conversation (§6.3).
@@ -56,6 +59,17 @@ type Session struct {
 	LastActivity   int64  `json:"last_activity"`
 	Created        int64  `json:"created"`
 	ForgottenAt    int64  `json:"forgotten_at,omitempty"`
+
+	// Visible spawns (§7.9).
+	Visible       bool   `json:"visible,omitempty"`
+	TmuxName      string `json:"tmux_name,omitempty"`
+	TmuxPanePID   int    `json:"tmux_pane_pid,omitempty"`
+	SpawnToken    string `json:"spawn_token,omitempty"`
+	SpawnDeadline int64  `json:"spawn_deadline,omitempty"`
+	// Model backend the session runs on (spawn.model); resumes reuse it.
+	Model string `json:"model,omitempty"`
+	// SwitchTo: the ask target this session's typed messages go to (/switch, D32).
+	SwitchTo string `json:"switch_to,omitempty"`
 }
 
 func (s *Session) live() bool { return s.State == StateIdle || s.State == StateBusy }
@@ -75,16 +89,19 @@ type Transport interface {
 
 // Daemon is the running daemon.
 type Daemon struct {
-	mu        sync.Mutex
-	cfg       *config.Config
-	st        *store
-	pol       *policy.Loader
-	sessions  map[string]*Session
-	subs      map[int]*subscriber // by agent pid
-	waiters   map[string][]chan struct{}
-	headless  map[string]*headlessRun // by session id
-	opencode  map[string]*ocInstance  // attached OpenCode servers by URL
-	transport Transport
+	mu              sync.Mutex
+	cfg             *config.Config
+	interfaceConfig *config.Config
+	interfaceMtime  time.Time
+	st              *store
+	pol             *policy.Loader
+	sessions        map[string]*Session
+	subs            map[int]*subscriber // by agent pid
+	waiters         map[string][]chan struct{}
+	headless        map[string]*headlessRun // by session id
+	ring            *watchRing              // watch events (§7.12)
+	opencode        map[string]*ocInstance  // attached OpenCode servers by URL
+	transport       Transport
 	// TransportFactory builds the hub transport from the config (nil = not signed in).
 	TransportFactory func(cfg *config.Config) Transport
 	kick             chan struct{}
@@ -96,6 +113,9 @@ type Daemon struct {
 	runOpencodeQueue func(url, password, sessionID, text string) error
 	runTmux          func(socket, pane, text string) error
 	startHeadless    func(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) error
+	tmux             tmuxRunner
+	lookPath         func(string) (string, error)
+	ancestors        func(pid int) []int
 }
 
 type subscriber struct {
@@ -128,6 +148,7 @@ func New(cfg *config.Config, logger *log.Logger) (*Daemon, error) {
 		subs:     map[int]*subscriber{},
 		waiters:  map[string][]chan struct{}{},
 		headless: map[string]*headlessRun{},
+		ring:     newWatchRing(ringSize, watchBufSize),
 		kick:     make(chan struct{}, 1),
 		log:      logger,
 		now:      time.Now,
@@ -136,6 +157,9 @@ func New(cfg *config.Config, logger *log.Logger) (*Daemon, error) {
 	d.runOpencodeQueue = runOpencodeQueue
 	d.runTmux = runTmux
 	d.startHeadless = startHeadlessRun
+	d.tmux = &realTmux{}
+	d.lookPath = exec.LookPath
+	d.ancestors = processAncestors
 	return d, nil
 }
 
@@ -267,6 +291,10 @@ func (d *Daemon) serve(conn net.Conn) {
 		d.serveSubscription(conn, r, req)
 		return
 	}
+	if req.Op == sockapi.OpWatch {
+		d.serveWatch(conn, req)
+		return
+	}
 	defer conn.Close()
 	resp := d.handle(req)
 	writeResp(conn, resp)
@@ -315,6 +343,10 @@ func (d *Daemon) handle(req sockapi.Request) *sockapi.Response {
 		return d.handleReload()
 	case sockapi.OpAttach:
 		return d.handleAttach(req)
+	case sockapi.OpAsk:
+		return d.handleAsk(req)
+	case sockapi.OpSwitch:
+		return d.handleSwitch(req)
 	}
 	return errResp("bad_op", "unknown op "+req.Op)
 }

@@ -1,0 +1,2 @@
+# False positive: an env-var name concatenated with a runtime value (internal/daemon/model.go), not a secret.
+aac71fece8fc1286998163512a5a92ba7b96aa8c:internal/daemon/model.go:generic-api-key:86

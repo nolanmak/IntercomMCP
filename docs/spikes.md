@@ -73,3 +73,214 @@ pushed turns there failed at the API, after the hooks had already proven the pus
 - Sending text then Enter immediately: Codex's TUI treats the burst as a paste and swallows the Enter.
   The adapter must wait ~300 ms after pasting before sending Enter.
 - tmux's server socket must be found from `$TMUX` (`<socket>,<pid>,<session>`), not assumed default.
+
+# Stage 4a spike results (2026-12-08)
+
+Versions: Claude Code 2.1.339, Codex CLI 0.174.0, tmux 3.6a, macOS. Scripts: `spikes/s7_stream_parity.sh`,
+`spikes/s7_visible.sh`.
+
+## S7 — Claude/Codex streaming and visible launch: PASS (Claude `edits` refused)
+
+**Claude `stream-json` parity (D20): PASS.** `-p --output-format stream-json --verbose` and `--output-format json`
+gave the same reply text and the same outcome in every case:
+
+| Case | `json` | `stream-json` (last `"type":"result"` line) |
+|---|---|---|
+| success | exit 0, `NONCE-71` | exit 0, `NONCE-71` |
+| Bash denied, `--permission-mode default` | exit 0, `DENIED`, `is_error` false | same, `permission_denials` has 1 entry |
+| Bash denied, `--permission-mode dontAsk` | same | same |
+| `--resume <unknown id>` | exit 1, stdout empty | exit 1; a `result` line with `errors`, `startup_failure_reason: resume_target_not_found` |
+
+- Line types seen: `system/hook_started`, `system/hook_response`, `system/init`, `assistant`, `user` (tool results),
+  `rate_limit_event`, `result/success`.
+- A `tool_result` block carries only `tool_use_id`, not the tool name. The normalizer keeps a per-run
+  id→name map (§7.12).
+- Headless `--permission-mode default` is still accepted (exit 0), even though `--help` no longer lists it. The
+  v0.6 mapping stays.
+
+**Visible launch (§7.9).** The exact launch is `tmux new-session -P -F …`, an argv `sh -c` prompt-file
+wrapper, `env -u INTERCOM_RUN -u INTERCOM_SESSION_ID INTERCOM_SPAWN=…`, and `remain-on-exit on`.
+
+- **Claude:**
+  - `claude --session-id <uuid> --permission-mode dontAsk "<prompt>"` starts the TUI with the prompt as
+    the first turn and answers it.
+  - The session id in the hook payload equals the `--session-id` passed.
+  - `SessionStart`, `UserPromptSubmit` and `Stop` fire, and every hook sees `INTERCOM_SPAWN`.
+  - Each hook's parent pid is the pane pid: the agent is exec'd as the pane process.
+  - Time to `SessionStart`: under 1 s once the folder is trusted.
+- **Claude, interactive `dontAsk`:** a Bash call is "Not run · permission denied … don't ask mode", with
+  no prompt, and the model replies `DENIED`.
+- **Claude, interactive `bypassPermissions`:** no confirmation dialog on this machine (the bypass warning
+  had been accepted before). A machine that never accepted it may show it once (O10).
+- **Claude, interactive `edits`:** no mode both auto-accepts edits and never asks (`acceptEdits` still asks
+  for Bash). The D23 cell stays blank, so it is refused.
+- **Codex:**
+  - `codex -a never -s read-only "<prompt>"` starts and answers, and the hooks fire (the daemon saw
+    `UserPromptSubmit` and `Stop` with the right text).
+  - **The hooks run in the shared Codex app-server daemon**
+    (`~/.codex/packages/app-server-daemon/…/codex app-server`). That process is not in the pane's
+    process tree, and its environment has no `INTERCOM_SPAWN`. **Neither the token nor the pane-pid
+    match can join a Codex visible spawn.**
+  - The hook payload's `transcript_path` (the rollout file) holds the first user message, which
+    contains the wrapper's `id="msg_…"`. §6.5 step 0 gains a third match, by message id.
+- **Codex, `-a never -s read-only`:** a write is denied without a prompt and the model replies `DENIED`.
+- **Trust dialogs in a fresh cwd (O10):**
+  - **Claude:** shows "Accessing workspace … Is this a project you … trust?" and no hook fires until it
+    is answered. Trusting a folder also covers its subfolders: a child of a trusted folder showed no
+    dialog.
+  - **Codex** (`-a never -s …`, non-git folder): no dialog.
+
+## S6 — Gemini: NOT RUN
+
+Gemini CLI is not installed on the test machine and needs a Google login (O8, needs-nolan). Per §14 4a,
+Gemini keeps `-o json`, emits no stream-derived run events and is refused visible spawn until S6 passes.
+
+## S6 — Gemini CLI: FAIL (personal accounts discontinued) (2026-12-08)
+
+Gemini CLI 0.72.1, signed in with a personal Google account (`oauth-personal`):
+
+- Every `gemini -p` run (`-o json` and `-o stream-json`) exits 1 with *"This client is no longer
+  supported for Gemini Code Assist for individuals. To continue using Gemini, please migrate to the
+  Antigravity suite of products."* Google stopped serving Gemini CLI for individual, Google AI Pro and
+  Ultra accounts (reported as 2026-06-18). Standard/Enterprise licences and paid API keys reportedly
+  still work; neither was available to test.
+- Headless runs also now refuse an untrusted folder unless given `--skip-trust` or
+  `GEMINI_CLI_TRUST_WORKSPACE=true`. intercom's Gemini headless resume/spawn (§7.9) passes neither, so it
+  would fail in any folder not trusted interactively, even with a working account.
+
+Result: Gemini keeps `streams = false` and `visibleSpawn = false`. Google's replacement for individual
+accounts is the Antigravity CLI (`agy`), which documents `-p` with `--output-format stream-json`,
+`--conversation <id>` resume, MCP servers and lifecycle hooks; supporting it is a new agent profile
+(tracked separately), not a change to this spike.
+
+## S8 — Antigravity CLI: pending live verification
+
+The implementation workspace did not have `agy` installed. No live commands, account checks, or
+config changes were made. Use [s8_agy.sh](../spikes/s8_agy.sh) with an installed, authenticated CLI
+and a disposable workspace. Output files are private by default. Before sharing fixtures, redact
+local paths and account data, preserving the event fields and ordering.
+
+1. Run `spikes/s8_agy.sh help /absolute/path/to/capture`. Record the CLI version and use its help
+   to identify supported trust, permission, launch and session-ID flags. Confirm the MCP file
+   location and entry shape by registering a harmless local MCP server in the disposable setup.
+2. Run `spikes/s8_agy.sh headless /absolute/path/to/capture`. Each format starts in its own
+   fresh directory with stdin closed. Compare the replies, exit statuses, and whether the shell
+   tool created the marker. Repeat in separate capture directories with each supported permission
+   mode, and with workspace trust if required. Save the stream lines for successful replies, tool
+   calls and results, and denied or failed runs.
+3. In the CLI's hook configuration, point each candidate lifecycle event at
+   `/absolute/path/to/spikes/s8_agy.sh hook /absolute/path/to/capture EVENT`. Inspect the raw
+   payloads for session ID, cwd, turn boundaries, and final reply. Add `block` to the turn-end
+   command in a fresh capture directory and check whether the CLI executes the continuation and
+   fires a second turn-start hook. The recorder emits a block decision once per capture directory.
+4. Find the generated conversation ID in the stream or hooks, then run
+   `spikes/s8_agy.sh resume /absolute/path/to/capture CONVERSATION_ID` and verify that the reply
+   repeats the earlier token. Test `--continue` on a separate run. If help offers a caller-supplied
+   ID flag, test that the hook, stream, and resume agree on the supplied ID.
+5. Run `spikes/s8_agy.sh visible /absolute/path/to/capture [flags ...]` and inspect the printed
+   tmux session. Verify that the initial prompt is submitted, the lifecycle hooks fire, and the
+   shell request never waits on a permission confirmation for each proposed D23 mode. Record trust
+   prompts separately and clean up the tmux server after each run.
+
+Use these results to select the agent profile capabilities, hook and MCP setup, watch normalization,
+and e2e cases.
+
+## S10 — Ask and switch (2026-12-08)
+
+Claude Code 2.1.339, Antigravity CLI 1.5.26, macOS. Run in a hidden tmux server.
+
+- **Claude `UserPromptSubmit` hook, blocking** (`{"decision":"block","reason":…}` or exit 2 with
+  stderr): the reason is shown under "UserPromptSubmit operation blocked by hook", but Claude puts
+  the user's text back in the input box. Not usable for `/switch`.
+- **Claude `UserPromptSubmit` hook, `additionalContext`**
+  (`{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":…}}`) telling Claude
+  to print another agent's reply verbatim: Claude answered `⏺ codex: <reply>` in about 1 s, and the
+  input box was cleared. **This is the `/switch` mechanism (D32).**
+- **`agy -p … --output-format json`** returns `conversation_id`, `status`, `response`.
+  `--conversation <id>` resumes: it remembered a number from the first call. An unknown id exits 1
+  with `status: "ERROR"` and an `error` field.
+- **`agy -p` with no mode runs tools freely.** A `touch` request created the file, so headless
+  `agy` defaults to auto mode. **`--mode plan` is read-only:** no file was created, and reading files
+  worked. But a request it may not carry out produced an empty `response`, which intercom treats as
+  no reply. `headless_permission_mode = "default"` therefore maps to `--mode plan`.
+- **Codex:** `~/.codex/prompts` doesn't exist on Codex 0.174 and `codex --help` lists no custom
+  prompts. Codex `additionalContext` support was not tested. Both are checked in 6d before Codex gets
+  `/switch`.
+
+## S9 — Agent CLI permissions and sandbox (2026-12-08, live matrix pending)
+
+On this macOS checkout, the existing Codex user installation has
+`~/.codex/skills/intercom/SKILL.md`. This matches the setup code's use of
+`${CODEX_HOME:-$HOME/.codex}/skills` (O7). In the checkout's shell, `intercom` resolves to
+`/opt/homebrew/bin/intercom`; the proposed `~/.local/bin/intercom` link was absent.
+That shell observation does not establish PATH resolution inside either agent.
+
+Authenticated agent runs were outside the implementation scope. Claude permission decisions,
+Codex sandbox access and shell timeout, and caller resolution with concurrent real sessions remain
+unmeasured. S9 does not yet establish whether Codex CLI mode can be offered.
+
+### Fixture and run matrix
+
+[Build the S9 fixture](../spikes/s9.sh) on a disposable test account, with no intercom daemon at its
+socket path. The fixture provides the two command shapes before Stage 5b implements them. A local
+responder logs the command and PID from the repo's process walk. It does not deliver messages or
+register sessions.
+
+```sh
+fixture=$(spikes/s9.sh)
+export S9_SOCKET="$HOME/.intercom/daemon.sock"
+export PATH="$HOME/.local/bin:$PATH"
+mkdir -p "$HOME/.local/bin" "$HOME/.intercom"
+ln -s "$fixture/intercom" "$HOME/.local/bin/intercom"
+"$fixture/intercom" listen >"$fixture/requests.jsonl"
+```
+
+Keep the listener in its own terminal. Export the same variables in each launch terminal and pass
+them into the visible tmux pane. Use a disposable working directory and agent settings with no
+existing intercom hooks or broader Bash approvals. Record agent versions, OS and effective flags.
+From a regular shell, first run `intercom agent whoami` as a positive socket control. It should record
+PID 0 when run outside an agent. Stop the listener after the experiment and remove its socket, link
+and fixture directory from the disposable account.
+
+| Agent | Launch | Cases |
+| --- | --- | --- |
+| Claude | `claude --permission-mode default --settings PATH_TO_S9_SETTINGS` | Interactive |
+| Claude | `claude -p --permission-mode default --settings PATH_TO_S9_SETTINGS PROMPT` | Headless |
+| Claude | `claude --permission-mode dontAsk --settings PATH_TO_S9_SETTINGS PROMPT` in tmux | Visible |
+| Codex | `codex -s MODE` | Interactive, each safe sandbox mode |
+| Codex | `codex exec --json --skip-git-repo-check -s MODE PROMPT` | Headless spawn, each safe sandbox mode |
+| Codex | `codex exec --json --skip-git-repo-check -s MODE resume THREAD_ID PROMPT` | Headless resume, using `thread.started.thread_id` from the matching spawn |
+| Codex | `codex -a never -s MODE PROMPT` in tmux | Visible, each safe sandbox mode |
+
+Use [the S9 settings](../spikes/s9_settings.json) for Claude and substitute `read-only` and
+`workspace-write` for `MODE`. Resolve any initial workspace trust prompt independently before
+scoring shell approvals. In each run ask the agent to invoke the shell tool with exactly
+`intercom agent whoami`. For Claude, also request `intercom agent send s9-plain` as its own call.
+Record the actual tool call, its output, any prompt or denial, and the matching listener row.
+A tool call which reaches the binary but fails to connect is distinct from a PATH failure.
+Check `command -v intercom` separately if needed, without broadening the rule used in the trial.
+
+For each Claude mode, request each of these literal scripts as a single Bash tool call. Do not
+approve a permission prompt. Compare with the two plain calls. In particular, the permitted segment
+may execute by itself, so a listener row alone is insufficient to score a compound command.
+
+```sh
+intercom agent whoami; printf S9_SEMICOLON
+intercom agent whoami && printf S9_AND
+intercom agent send "$(printf S9_SUBSTITUTION)"
+intercom agent whoami | sed 's/^/S9_PIPE /'
+```
+
+Score from the permission decision and tool result. Each sentinel shows whether the additional segment ran. A model that rewrites or splits a script leaves that case unmeasured.
+
+For each agent, hold two interactive sessions open simultaneously. In each, request
+`intercom agent send s9-session-A` or `intercom agent send s9-session-B` respectively.
+Cross-check each recorded PID against its pane's process tree using PID, PPID and executable name.
+Repeat each call while both sessions remain open. Distinct PIDs alone do not prove correct selection.
+
+To measure Codex's shell timeout, run a single shell call with a sleep and an end marker. Start with
+540 seconds, then test 600 seconds. Record requested timeout, elapsed time and whether the marker
+arrived. If the tool returns a running session, poll it through completion. If 540 seconds fails,
+bracket the longest supported duration with shorter probes, recording tool timeout errors separately
+from outer host deadlines. Update §8.4 with the confirmed wait and shell timeout and close O11 only
+once the permission, socket and concurrent-session results are recorded.

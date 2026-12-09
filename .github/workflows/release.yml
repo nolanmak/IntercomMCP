@@ -2,6 +2,13 @@ name: Release
 on:
   push:
     tags: ["v*"]
+    # Every merge to main that changes code is released, so machines running
+    # `intercom update` (installed by setup) pick it up within 10 minutes.
+    branches: [main]
+    paths-ignore: ["docs/**", "**/*.md", "spikes/**", "test/**"]
+concurrency:
+  group: release
+  cancel-in-progress: false
 permissions:
   contents: read
 jobs:
@@ -19,7 +26,25 @@ jobs:
         with:
           go-version-file: go.mod
       - run: go test ./...
+      - name: Tag the merge with the next patch version
+        if: github.ref_type == 'branch'
+        run: |
+          if git tag --points-at HEAD | grep -q '^v'; then
+            echo "HEAD already tagged"; echo "SKIP=1" >> "$GITHUB_ENV"; exit 0
+          fi
+          last=$(git tag --list 'v*' --sort=-v:refname | head -1)
+          v=${last#v}; maj=${v%%.*}; rest=${v#*.}; min=${rest%%.*}; pat=${rest#*.}
+          next="v${maj:-0}.${min:-0}.$(( ${pat:-0} + 1 ))"
+          echo "releasing $next (after $last)"
+          git tag "$next"
+          # Push the tag at this exact commit before publishing. Otherwise GitHub
+          # creates it at main's head when the release is made, and a merge that
+          # lands meanwhile gets a tag whose binaries were built from older code.
+          git push "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/$next"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
+        if: env.SKIP != '1'
         with:
           version: "~> v2"
           args: release --clean

@@ -24,6 +24,8 @@ func Run(agent, event string, stdin io.Reader, stdout io.Writer) int {
 		SessionID: os.Getenv("INTERCOM_SESSION_ID"),
 		Run:       os.Getenv("INTERCOM_RUN"),
 		AgentPID:  procs.AgentPID(agent),
+		// Inside a visible spawn (§6.5 step 0).
+		SpawnToken: os.Getenv("INTERCOM_SPAWN"),
 	}
 	if caller.SessionID == "" {
 		switch agent {
@@ -38,6 +40,17 @@ func Run(agent, event string, stdin io.Reader, stdout io.Writer) int {
 		Tmux: os.Getenv("TMUX"), TmuxPan: os.Getenv("TMUX_PANE"), AgentHome: os.Getenv("CODEX_HOME"), HookTime: started,
 	}
 	resp, err := sockapi.Call(req, 2*time.Second)
+	if err == nil && resp != nil && resp.Switch != "" && event == "UserPromptSubmit" {
+		// /switch (D32): the one hook that may wait (setup gives it 900 s).
+		var p struct {
+			Prompt         string `json:"prompt"`
+			TranscriptPath string `json:"transcript_path"`
+			PermissionMode string `json:"permission_mode"`
+		}
+		_ = json.Unmarshal(payload, &p)
+		_, _ = stdout.Write(append(runSwitch(resp.SessionID, resp.Switch, p.Prompt, p.TranscriptPath, p.PermissionMode), '\n'))
+		return 0
+	}
 	if err != nil || resp == nil || resp.Block == "" {
 		return 0
 	}

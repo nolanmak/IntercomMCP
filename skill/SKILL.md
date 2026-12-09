@@ -1,6 +1,6 @@
 ---
 name: intercom
-description: Message other Claude Code and Codex sessions (on this machine or your other machines) with the intercom MCP tools — delegate a task and get the answer back, answer messages sent to you, or coordinate with parallel sessions. Use when the user asks you to hand work to, ask, check with, or coordinate with another session or agent, or when an <intercom-message> arrives.
+description: Message other Claude Code, Codex, Gemini CLI and OpenCode sessions (on this machine or your other machines) with the intercom MCP tools — delegate a task and get the answer back, get a second agent's code review, answer messages sent to you, or coordinate with parallel sessions. Use when the user asks you to hand work to, ask, review with, check with, or coordinate with another session or agent, or when an <intercom-message> arrives.
 ---
 <!-- managed by intercom setup -->
 
@@ -19,23 +19,34 @@ An address is `name` (this machine), `machine/name`, or `login/machine/name`.
 `send {to, prompt}` waits for the answer by default (up to 50 s per call, `wait_s` up to 600).
 - `done: false` means **still working, not failed** — call `await {id}` until `done: true`.
 - `want_reply: false` for a notification; `wait: false` to keep working and `await` later.
-- `spawn: {agent, cwd}` with `to: "<machine>"` starts a fresh headless session in a folder allowed
-  by the target's `spawn_roots`. Choose headless for unattended work that can run with the
-  receiving machine's headless permission policy.
-- When visible spawn is available, choose it when the human needs to observe or interact with the
-  agent in a terminal. Tell them to use `intercom watch` to follow activity or
-  `intercom attach <name>` to interact with the session on the machine hosting it. Explain the
-  permission implication before spawning: a visible session runs with the agent's interactive
-  permissions.
+- `spawn: {agent, cwd}` with `to: "<machine>"` starts a fresh headless session (only in folders the
+  target's policy allows; `spawn_roots` must be set there).
+- `spawn: {agent, cwd, visible: true}` (this machine only, claude or codex) starts it **interactively
+  in tmux** instead, so the human can watch or take over with `intercom attach <name>`. Use visible
+  when the user wants to see the other agent work; use headless for quick background answers.
+  `visible` sessions never stop to ask for permission: what the policy mode doesn't allow is denied.
 Write prompts that stand alone: the other session has none of your context. Say exactly what
 to return.
 
-## Parallel reviews
+## Ask another agent and show its answer here
+When the user asks you to ask, consult or get a second opinion from another agent ("ask codex…",
+"what does google think", "have glm review this"), run in the shell, with a timeout of 600000 ms:
 
-Use `send` with `wait: false` and leave replies enabled. Send to each reviewer before calling
-`await {id}` for each message. Reviewers must answer with `reply` and must never `send` back to
-the requester. Sends with `wait: false` are outside the `would_deadlock` check, so a callback can
-leave both sessions waiting.
+    intercom ask <claude|codex|google|glm> "<self-contained prompt>"
+
+It prints that agent's answer; print it **verbatim**, starting with `<target>: `. Each target keeps
+one conversation with this session, so a follow-up to the same target remembers (add `--new` to
+start over). `google` is Google's Antigravity CLI; `glm` is GLM 5.3 Uncensored. To make every later
+message go to another agent, run `intercom switch <target>` (the user can type `/switch <target>`;
+`/switch back` returns). Exit 3 means still working: run `intercom await <id>`.
+
+## Review with another agent
+To get independent reviews, send the same self-contained request to several sessions with
+`wait: false` (for example a codex session and a claude session, or spawn them), then `await` each id.
+Include the diff or the branch and paths to read, and say what to report. Tell the human they can
+watch all of it live with `intercom watch` in any terminal. `wait: false` sends are **not** covered
+by `would_deadlock`: a reviewer must answer with `reply` and never send back to you. On
+`rate_limited`, wait and retry; don't fan out to more than a few sessions at once.
 
 ## Answer
 Messages arrive as `<intercom-message id=… from=… reply="requested">…</intercom-message>`.
@@ -54,4 +65,8 @@ typing in your session, the automatic one may capture the wrong answer.
   doesn't accept it), `rate_limited`, `turn_ended_without_reply` (the receiver stopped without
   answering — ask again more explicitly).
 
-From a shell: `intercom sessions`, `intercom send <to> "<prompt>" --wait`, `intercom status <id>`.
+If you were started in a visible tmux pane and a human types in it while you handle a message, their
+turn takes over; the sender may get `turn_ended_without_reply`.
+
+From a shell: `intercom sessions`, `intercom send <to> "<prompt>" --wait`, `intercom status <id>`,
+`intercom watch` (live view of this machine's agents), `intercom attach <name>` (open a visible pane).

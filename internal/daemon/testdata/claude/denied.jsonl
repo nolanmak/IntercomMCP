@@ -1,0 +1,9 @@
+{"type": "system", "subtype": "hook_started", "session_id": "00000000-0000-4000-8000-000000000001", "hook_event": "SessionStart"}
+{"type": "system", "subtype": "hook_response", "session_id": "00000000-0000-4000-8000-000000000001", "hook_event": "SessionStart"}
+{"type": "system", "subtype": "init", "session_id": "00000000-0000-4000-8000-000000000001", "model": "claude-opus-5-5"}
+{"type": "assistant", "session_id": "00000000-0000-4000-8000-000000000001", "message": {"role": "assistant", "content": [{"type": "tool_use", "id": "toolu_01UexXZikabGoJUHphY6yVWL", "name": "Bash", "input": {"command": "touch /tmp/fixture/made.txt", "description": "Create empty file made.txt"}}]}}
+{"type": "system", "subtype": "permission_denied", "session_id": "00000000-0000-4000-8000-000000000001", "tool_name": "Bash", "tool_use_id": "toolu_01UexXZikabGoJUHphY6yVWL"}
+{"type": "user", "session_id": "00000000-0000-4000-8000-000000000001", "message": {"role": "user", "content": [{"type": "tool_result", "tool_use_id": "toolu_01UexXZikabGoJUHphY6yVWL", "is_error": true, "content": "touch in '/tmp/fixture/made.txt' needs approval. The path is inside the working directories for this session ('/tmp/fixture'), and Claude Code asks before a shell command creates, changes or removes files there."}]}}
+{"type": "rate_limit_event", "session_id": "00000000-0000-4000-8000-000000000001"}
+{"type": "assistant", "session_id": "00000000-0000-4000-8000-000000000001", "message": {"role": "assistant", "content": [{"type": "text", "text": "DENIED"}]}}
+{"type": "result", "subtype": "success", "session_id": "00000000-0000-4000-8000-000000000001", "is_error": false, "result": "DENIED", "num_turns": 2, "permission_denials": [{"tool_name": "Bash", "tool_use_id": "toolu_01UexXZikabGoJUHphY6yVWL"}]}

@@ -24,6 +24,7 @@ type Policy struct {
 	HeadlessPermissionMode string   `toml:"headless_permission_mode"`
 	HeadlessTimeout        string   `toml:"headless_timeout"`
 	MaxHeadless            int      `toml:"max_headless"`
+	MaxVisible             int      `toml:"max_visible"`
 	TurnTimeout            string   `toml:"turn_timeout"`
 	Deny                   struct {
 		Cwd   []string `toml:"cwd"`
@@ -42,6 +43,7 @@ func Defaults() *Policy {
 		HeadlessPermissionMode: "default",
 		HeadlessTimeout:        "30m",
 		MaxHeadless:            2,
+		MaxVisible:             4,
 		TurnTimeout:            "30m",
 	}
 }

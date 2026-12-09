@@ -6,6 +6,7 @@ import (
 	"context"
 	"crypto/rand"
 	"fmt"
+	"io"
 	"os"
 	"os/exec"
 	"path/filepath"
@@ -86,10 +87,48 @@ func agentEnv(home string) []string {
 	return env
 }
 
+// maxRunLine is the longest output line a headless run may print (§7.9).
+const maxRunLine = 64 * 1024 * 1024
+
+// readRunLines is the one line reader of a headless run (§7.9): it passes each
+// stdout line to onLine in order and returns everything read, newline-terminated.
+// A line longer than max ends reading with an error.
+func readRunLines(r io.Reader, max int, onLine func([]byte)) ([]byte, error) {
+	var all bytes.Buffer
+	sc := bufio.NewScanner(r)
+	sc.Buffer(make([]byte, 0, min(64*1024, max)), max)
+	for sc.Scan() {
+		line := sc.Bytes()
+		all.Write(line)
+		all.WriteByte('\n')
+		onLine(line)
+	}
+	if err := sc.Err(); err != nil {
+		_, _ = io.Copy(io.Discard, r)
+		return all.Bytes(), err
+	}
+	return all.Bytes(), nil
+}
+
 // headlessRun tracks one daemon-started agent process.
 type headlessRun struct {
-	cmd   *exec.Cmd
-	msgID string
+	cmd       *exec.Cmd
+	msgID     string
+	ready     chan struct{} // closed once run.started is emitted (§7.12 order)
+	started   bool
+	preempted bool
+}
+
+// runStarted emits run.started for a session's new headless run and lets its
+// reader go. Caller holds mu; called right after the hand-over (§7.12 order).
+func (d *Daemon) runStarted(se *Session, m *Msg) {
+	run := d.headless[se.SessionID]
+	if run == nil || run.started {
+		return
+	}
+	run.started = true
+	d.emitFor(se, sockapi.WatchEvent{Kind: "run.started", MsgID: m.ID, Thread: m.Thread})
+	close(run.ready)
 }
 
 // startHeadlessRun resumes a dormant session or spawns a new one (§7.9).
@@ -100,13 +139,18 @@ func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) err
 	if err != nil {
 		return err
 	}
-	h, err := headlessCommand(se, spawn != nil, perm, protocol.Wrap(&m.Env))
+	if mode := d.st.askMode(m.ID); mode != "" {
+		if p, ok := sessionPermArgs(se.Agent, mode); ok {
+			perm = p // a switched run uses the session's mode (D34)
+		}
+	}
+	h, err := headlessCommand(se, spawn != nil, perm, d.wrapMsg(se, m))
 	if err != nil {
 		return err
 	}
 	cmd := h.cmd
 	cmd.Dir = se.Cwd
-	cmd.Env = append(agentEnv(se.AgentHome), "INTERCOM_RUN="+m.ID, "INTERCOM_SESSION_ID="+se.SessionID)
+	cmd.Env = append(append(agentEnv(se.AgentHome), h.env...), "INTERCOM_RUN="+m.ID, "INTERCOM_SESSION_ID="+se.SessionID)
 	cmd.SysProcAttr = &syscall.SysProcAttr{Setpgid: true}
 	var stdout, stderr bytes.Buffer
 	cmd.Stderr = &stderr
@@ -117,27 +161,48 @@ func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) err
 	if err := cmd.Start(); err != nil {
 		return fmt.Errorf("start %s: %w", se.Agent, err)
 	}
-	run := &headlessRun{cmd: cmd, msgID: m.ID}
+	run := &headlessRun{cmd: cmd, msgID: m.ID, ready: make(chan struct{})}
 	d.headless[se.SessionID] = run
 	sessionID := se.SessionID
+	name, agent, thread := se.Name, se.Agent, m.Thread
+	var norm *normalizer
+	if profile(agent).streams {
+		norm = newNormalizer(agent)
+	}
 	timeout := pol.HeadlessTimeoutD()
 	timer := time.AfterFunc(timeout, func() { _ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL) })
 
 	go func() {
-		sc := bufio.NewScanner(stdoutPipe)
-		sc.Buffer(make([]byte, 1024*1024), 64*1024*1024)
-		for sc.Scan() {
-			line := sc.Bytes()
-			stdout.Write(line)
-			stdout.WriteByte('\n')
+		select {
+		case <-run.ready:
+		case <-time.After(5 * time.Second): // started outside deliverAll (tests)
+		}
+		out, rerr := readRunLines(stdoutPipe, maxRunLine, func(line []byte) {
 			if h.idFromLine != nil && strings.HasPrefix(sessionID, "pending-") {
 				if id := h.idFromLine(line); id != "" {
 					d.rekeySession(sessionID, id)
 					sessionID = id
 				}
 			}
+			if norm != nil {
+				for _, ev := range norm.line(line) {
+					ev.SessionID, ev.Session, ev.Agent, ev.MsgID, ev.Thread = sessionID, name, agent, run.msgID, thread
+					d.ring.emit(ev)
+				}
+			}
+		})
+		if norm != nil && norm.dropped > 0 {
+			d.logf("watch normalizer dropped %d unrecognised %s output lines", norm.dropped, agent)
+		}
+		stdout.Write(out)
+		if rerr != nil {
+			// A line over the limit ends reading; the run gets no text (§7.9).
+			_ = syscall.Kill(-cmd.Process.Pid, syscall.SIGKILL)
 		}
 		werr := cmd.Wait()
+		if rerr != nil && werr == nil {
+			werr = rerr
+		}
 		timedOut := !timer.Stop()
 		text := ""
 		if werr == nil {
@@ -149,6 +214,16 @@ func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) err
 		}
 		d.mu.Lock()
 		defer d.mu.Unlock()
+		detail := "ok"
+		switch {
+		case run.preempted:
+			detail = "preempted"
+		case timedOut:
+			detail = "timeout"
+		case text == "":
+			detail = "no_text"
+		}
+		d.ring.emit(sockapi.WatchEvent{Kind: "run.ended", SessionID: sessionID, Session: name, Agent: agent, MsgID: run.msgID, Thread: thread, Detail: detail})
 		cur := d.sessions[sessionID]
 		if d.headless[sessionID] == run {
 			delete(d.headless, sessionID)
@@ -178,6 +253,11 @@ func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) err
 func (d *Daemon) rekeySession(oldID, newID string) {
 	d.mu.Lock()
 	defer d.mu.Unlock()
+	d.rekeyLocked(oldID, newID)
+}
+
+// rekeyLocked is the one re-key (§6.3). Caller holds mu.
+func (d *Daemon) rekeyLocked(oldID, newID string) {
 	se := d.sessions[oldID]
 	if se == nil {
 		return
@@ -190,7 +270,9 @@ func (d *Daemon) rekeySession(oldID, newID string) {
 		delete(d.headless, oldID)
 		d.headless[newID] = run
 	}
-	_, _ = d.st.db.Exec(`UPDATE messages SET party=? WHERE dir='in' AND party=?`, newID, oldID)
+	_, _ = d.st.db.Exec(`UPDATE messages SET party=? WHERE party=?`, newID, oldID)
+	d.ring.alias(oldID, newID)
+	d.st.rekeyThreads(oldID, newID)
 	_ = d.st.saveSession(se)
 	if d.transport != nil {
 		d.transport.SyncSessions(false, []protocol.SessionInfo{d.info(se)}, []string{oldID})
@@ -204,6 +286,7 @@ func (d *Daemon) preemptHeadless(se *Session) {
 		return
 	}
 	delete(d.headless, se.SessionID)
+	run.preempted = true
 	pid := run.cmd.Process.Pid
 	_ = syscall.Kill(-pid, syscall.SIGTERM)
 	go func() {

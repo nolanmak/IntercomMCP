@@ -10,3 +10,8 @@ var Content string
 
 // Marker identifies files intercom manages (setup only overwrites those).
 const Marker = "<!-- managed by intercom setup -->"
+
+// CLIContent is the shell-based intercom skill.
+//
+//go:embed SKILL-cli.md
+var CLIContent string

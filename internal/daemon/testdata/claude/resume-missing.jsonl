@@ -1,0 +1,1 @@
+{"type": "result", "subtype": "error_during_execution", "session_id": "00000000-0000-4000-8000-000000000001", "is_error": true, "num_turns": 0, "errors": ["No conversation found with session ID: 2380df58-5bcf-4c83-b705-021b1ac9e09c"], "startup_failure_reason": "resume_target_not_found", "permission_denials": []}
