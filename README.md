@@ -60,7 +60,7 @@ Two one-time steps it can't do for you:
 | `watch` shows headless run steps | ✓ | ✓ | not yet | not yet |
 | visible spawn (`--visible`) | ✓ | ✓ | not yet | — |
 
-**Google's Antigravity CLI (`agy`)** can **send** through the intercom MCP tools today: run `agy mcp add intercom "$(command -v intercom)" mcp`. Receiving messages in `agy` sessions (hooks, resume, watch) is tracked in [#45](https://github.com/nolanmak/IntercomMCP/issues/45). Gemini CLI no longer serves personal Google accounts, so for those `agy` is the Google agent to use.
+**Google's Antigravity CLI (`agy`)** can **send** through the intercom MCP tools today: run `agy mcp add intercom "$(command -v intercom)" mcp`. Integration with live `agy` sessions and streamed run steps in `watch` are tracked in [#45](https://github.com/nolanmak/IntercomMCP/issues/45). Gemini CLI no longer serves personal Google accounts, so for those `agy` is the Google agent to use.
 
 ## Use
 
@@ -77,13 +77,38 @@ A session's address is its folder name (`~/code/api` → `api`), `machine/name` 
 
 Agents get the tools `list_sessions`, `send`, `await`, `reply`, `peek_inbox`, `set_name` and `whoami`, plus a skill explaining how to use them. A message arrives in the receiving session as an `<intercom-message>` block; the agent answers with `reply`, or its final message is sent back automatically.
 
-**Closed sessions and new ones.** Messaging a session that has ended resumes it headless to answer. `send --spawn-agent claude --spawn-cwd ~/code/api "…"` starts a fresh headless session, if the target machine's policy allows that folder. **Set `spawn_roots` in the policy first: by default no spawn works.**
+**Closed sessions and new ones.** Messaging a session that has ended resumes it headless to answer. `send --spawn-agent claude --spawn-cwd ~/code/api "…"` starts a fresh headless session, if the target machine's policy allows that folder. **Spawning with `send` requires `spawn_roots` in the policy.**
 
 **Other models.** `--spawn-model glm` (or `spawn: {…, model: "glm"}`) runs a Codex or Claude spawn on GLM 5.3 Uncensored via Experiential Labs. It needs `EXPLABS_API_KEY` in the environment or in `~/.config/explabs/.env` on the machine that runs it. intercom keeps its own permission mode for these sessions, unlike the `glm` launcher, which turns all permission checks off.
 
 **Watch everything in one place.** `intercom watch` is a live, color-coded view of this machine's agents: messages sent and received, replies, and each headless run's text and tool calls as they stream. Run it in a Ghostty split, a VS Code terminal, or any other terminal; `--session`, `--thread` and `--json` narrow or script it.
 
 **Visible spawns.** `send --spawn-agent codex --spawn-cwd ~/code/api --visible "review the last commit"` (or `spawn: {…, visible: true}` from an agent) starts the agent interactively in a tmux session on this machine. `intercom attach <name>` opens it from any terminal, to watch or take over. Visible sessions run with permission flags that never prompt (`default` denies what it would have asked about; Claude has no non-prompting `edits` mode, so that's refused), are capped by `max_visible` (default 4), and their tmux session is killed when the agent exits or you `intercom forget` it. Claude shows a trust dialog in a folder it hasn't seen: run `claude` once in each spawn root and accept (`doctor` checks). Visible spawn works for Claude Code and Codex; Gemini CLI is not yet verified.
+
+### Ask and switch
+
+These commands are part of Stage 6 and require a build with `ask` and `switch` support. See [the command spec](docs/spec.md#85-ask-and-switch-d29d32) for details.
+
+Run `intercom ask` from a shell or an agent session to get a reply from another agent:
+
+```sh
+intercom ask codex "Review the current diff"
+intercom ask codex "Which finding should I address first?"
+intercom ask codex --new "Review the latest commit"
+```
+
+| Target | Runs |
+|---|---|
+| `claude` | Claude Code |
+| `codex` | Codex |
+| `google` | Google's Antigravity CLI (`agy`) in headless mode |
+| `glm` | Codex on GLM 5.3 Uncensored via Experiential Labs, using the same key setup as `--spawn-model glm` |
+
+The first ask starts a headless session on this machine, in the calling session's folder or the shell's current folder. Follow-ups resume the conversation for that caller, target, and folder. Use `--new` to start that conversation over. With `resume_dormant = false`, each ask starts fresh.
+
+Asks run locally without the hub or `spawn_roots`. They obey `receive`, `deny.cwd`, `deny.names`, `headless_permission_mode`, and `max_headless`. The default wait is 10 minutes. Use `--timeout` to change it, or `intercom await <id>` to retrieve a reply after a timeout.
+
+In Claude Code, `setup` installs the `/switch` command. Run `/switch codex` and type normally to send subsequent prompts to Codex and see its replies prefixed with `codex:`. You can also switch to `google` or `glm`. Routed prompts share per-target memory with `intercom ask` from that session. Run `/switch back` or `/switch claude` to return to Claude. Use `/switch google "Review this plan"` for a single reply while keeping your current setting.
 
 ## Multiple machines
 
