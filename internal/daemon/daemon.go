@@ -68,6 +68,8 @@ type Session struct {
 	SpawnDeadline int64  `json:"spawn_deadline,omitempty"`
 	// Model backend the session runs on (spawn.model); resumes reuse it.
 	Model string `json:"model,omitempty"`
+	// SwitchTo: the ask target this session's typed messages go to (/switch, D32).
+	SwitchTo string `json:"switch_to,omitempty"`
 }
 
 func (s *Session) live() bool { return s.State == StateIdle || s.State == StateBusy }
@@ -87,17 +89,19 @@ type Transport interface {
 
 // Daemon is the running daemon.
 type Daemon struct {
-	mu        sync.Mutex
-	cfg       *config.Config
-	st        *store
-	pol       *policy.Loader
-	sessions  map[string]*Session
-	subs      map[int]*subscriber // by agent pid
-	waiters   map[string][]chan struct{}
-	headless  map[string]*headlessRun // by session id
-	ring      *watchRing              // watch events (§7.12)
-	opencode  map[string]*ocInstance  // attached OpenCode servers by URL
-	transport Transport
+	mu              sync.Mutex
+	cfg             *config.Config
+	interfaceConfig *config.Config
+	interfaceMtime  time.Time
+	st              *store
+	pol             *policy.Loader
+	sessions        map[string]*Session
+	subs            map[int]*subscriber // by agent pid
+	waiters         map[string][]chan struct{}
+	headless        map[string]*headlessRun // by session id
+	ring            *watchRing              // watch events (§7.12)
+	opencode        map[string]*ocInstance  // attached OpenCode servers by URL
+	transport       Transport
 	// TransportFactory builds the hub transport from the config (nil = not signed in).
 	TransportFactory func(cfg *config.Config) Transport
 	kick             chan struct{}
@@ -339,6 +343,10 @@ func (d *Daemon) handle(req sockapi.Request) *sockapi.Response {
 		return d.handleReload()
 	case sockapi.OpAttach:
 		return d.handleAttach(req)
+	case sockapi.OpAsk:
+		return d.handleAsk(req)
+	case sockapi.OpSwitch:
+		return d.handleSwitch(req)
 	}
 	return errResp("bad_op", "unknown op "+req.Op)
 }

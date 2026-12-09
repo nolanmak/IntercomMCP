@@ -55,6 +55,7 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 		d.join(js, p.SessionID, pid, p.TranscriptPath)
 	}
 	se := d.sessions[p.SessionID]
+	var switchTo string
 	if se != nil {
 		d.logf("event %s %s session=%s state=%s in_flight=%s turn_started=%v hook_time=%d text=%q",
 			req.Agent, req.Event, se.Name, se.State, se.InFlight, se.TurnStarted, req.HookTime, trunc(p.LastAssistantMessage, 300))
@@ -121,6 +122,7 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 		}
 	case "UserPromptSubmit":
 		se = d.ensure(se, req, p)
+		forward := switchFor(se, p.Prompt)
 		// Hooks run as separate processes and can arrive out of order under
 		// load; a turn start older than the last applied turn end is stale.
 		if req.HookTime > 0 && req.HookTime < se.LastEndHook {
@@ -132,8 +134,9 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 		if req.HookTime > 0 && se.LastStartHook > 0 && se.LastStartHook > se.LastEndHook &&
 			abs64(req.HookTime-se.LastStartHook) < int64(dupHookWindow) {
 			d.logf("session %s: ignoring duplicate UserPromptSubmit", se.Name)
-			break
+			break // a duplicate never forwards a /switch prompt either
 		}
+		switchTo = forward
 		se.LastStartHook = req.HookTime
 		if se.InFlight != "" {
 			if !se.TurnStarted {
@@ -175,7 +178,7 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 				_ = d.st.putMsg(m)
 				se.LastActivity = now
 				_ = d.st.saveSession(se)
-				return &sockapi.Response{OK: true, Block: protocol.Wrap(&m.Env), BlockID: m.ID, SessionID: se.SessionID}
+				return &sockapi.Response{OK: true, Block: d.wrapFor(se.Agent, &m.Env), BlockID: m.ID, SessionID: se.SessionID}
 			}
 		}
 	case "SessionEnd":
@@ -194,7 +197,7 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 		d.syncSession(se)
 	}
 	d.poke()
-	return &sockapi.Response{OK: true, SessionID: p.SessionID}
+	return &sockapi.Response{OK: true, SessionID: p.SessionID, Switch: switchTo}
 }
 
 // handlePrinted commits a stop-hook hand-over.
@@ -304,6 +307,7 @@ func (d *Daemon) forget(se *Session, why string) {
 	}
 	se.State = StateForgotten
 	se.ForgottenAt = d.now().Unix()
+	d.st.dropThreadsFor(se.SessionID)
 	se.AgentPID = 0
 	_ = d.st.saveSession(se)
 	d.syncSession(se)
@@ -390,7 +394,7 @@ func (d *Daemon) availableAdapters(se *Session) []string {
 	var out []string
 	switch se.State {
 	case StateIdle, StateBusy:
-		if sub := d.subs[se.AgentPID]; sub != nil && sub.channel {
+		if sub := d.subs[se.AgentPID]; sub != nil && sub.channel && d.interfaceFor(se.Agent) != "cli" {
 			if se.Agent == "claude" {
 				out = append(out, "claude-channel")
 			} else {
@@ -435,8 +439,8 @@ func (d *Daemon) localInfos() []protocol.SessionInfo {
 
 // syncSession tells the hub about a session change. Caller holds mu.
 func (d *Daemon) syncSession(se *Session) {
-	if d.transport == nil {
-		return
+	if d.transport == nil || profile(se.Agent).noTools {
+		return // agy sessions are local-only (D31)
 	}
 	if se.State == StateForgotten {
 		d.transport.SyncSessions(false, nil, []string{se.SessionID})
@@ -449,7 +453,13 @@ func (d *Daemon) syncSession(se *Session) {
 func (d *Daemon) SnapshotSessions() []protocol.SessionInfo {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.localInfos()
+	var out []protocol.SessionInfo
+	for _, i := range d.localInfos() {
+		if !profile(i.Agent).noTools { // agy sessions are local-only (D31)
+			out = append(out, i)
+		}
+	}
+	return out
 }
 
 func (d *Daemon) handleSessions(req sockapi.Request) *sockapi.Response {

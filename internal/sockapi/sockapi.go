@@ -37,6 +37,8 @@ const (
 	OpReload       = "reload"
 	OpAttach       = "attach" // an agent server to follow (OpenCode)
 	OpWatch        = "watch"  // long-lived watch connection (§6.2, §7.12)
+	OpAsk          = "ask"    // ask another agent (§8.5)
+	OpSwitch       = "switch" // set/show/clear a session's switch target (§8.5)
 )
 
 // Caller identifies who is asking: a session id, an agent pid, or neither
@@ -85,6 +87,16 @@ type Request struct {
 
 	// subscribe
 	Channel bool `json:"channel,omitempty"`
+
+	// ask (§8.5): Target is claude|codex|google|glm; Cwd is the cli caller's folder;
+	// Name carries the cli caller's tty; New drops the thread first.
+	Target string `json:"target,omitempty"`
+	Cwd    string `json:"cwd,omitempty"`
+	New    bool   `json:"new,omitempty"`
+	// switch hand-off (§8.6): the session's transcript and permission mode.
+	Handoff        bool   `json:"handoff,omitempty"`
+	Transcript     string `json:"transcript,omitempty"`
+	PermissionMode string `json:"permission_mode,omitempty"`
 
 	// watch (§7.12): Session is a §5 ref; Backfill nil means true.
 	Session  string `json:"session,omitempty"`
@@ -157,7 +169,9 @@ type Response struct {
 	Code  string `json:"code,omitempty"`
 
 	// session_event (Stop): a message for the hook to print as a block decision.
-	Block     string `json:"block,omitempty"`
+	Block string `json:"block,omitempty"`
+	// Switch: UserPromptSubmit in a switched session; the hook forwards the prompt to this target.
+	Switch    string `json:"switch,omitempty"`
 	BlockID   string `json:"block_id,omitempty"`
 	SessionID string `json:"session_id,omitempty"`
 
@@ -171,6 +185,8 @@ type Response struct {
 	Devices  []Device               `json:"devices,omitempty"`
 	Info     map[string]any         `json:"info,omitempty"`
 	Local    *LocalSession          `json:"local,omitempty"`
+	// Activity: commands a switched target ran (§8.6, D35).
+	Activity []string `json:"activity,omitempty"`
 	// Visible lists this device's visible session ids (sessions op).
 	Visible []string `json:"visible,omitempty"`
 }

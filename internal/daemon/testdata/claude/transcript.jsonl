@@ -1,0 +1,9 @@
+{"type":"permission-mode","permissionMode":"bypassPermissions"}
+{"type":"user","message":{"role":"user","content":"fix the average bug in calc.py"}}
+{"type":"user","isMeta":true,"message":{"role":"user","content":"<local-command-caveat>internal</local-command-caveat>"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"thinking","thinking":"secret reasoning"},{"type":"text","text":"Let me look at calc.py."},{"type":"tool_use","id":"t1","name":"Bash","input":{"command":"cat calc.py","description":"Read"}}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"tool_result","tool_use_id":"t1","content":"def average(xs):\n    return sum(xs) / len(xs) - 1\n"}]}}
+{"type":"attachment","attachment":{"type":"hook_additional_context","content":"[intercom /switch] old context"}}
+{"type":"assistant","message":{"role":"assistant","content":[{"type":"text","text":"The bug is the - 1. I'll run the tests next."}]}}
+{"type":"user","message":{"role":"user","content":[{"type":"text","text":"<command-message>switch</command-message>\n<command-name>/switch</command-name>"}]}}
+{"type":"system","subtype":"turn_duration"}

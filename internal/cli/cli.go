@@ -18,6 +18,7 @@ import (
 	"github.com/nolanmak/IntercomMCP/internal/hooks"
 	"github.com/nolanmak/IntercomMCP/internal/mcp"
 	"github.com/nolanmak/IntercomMCP/internal/protocol"
+	"github.com/nolanmak/IntercomMCP/internal/setup"
 	"github.com/nolanmak/IntercomMCP/internal/sockapi"
 )
 
@@ -39,7 +40,12 @@ Usage:
   intercom sessions [--machine M] [--json]   list sessions you can message
   intercom send <to> <prompt|-> [--wait] [--timeout 30m] [--no-reply] [--ttl 24h]
                [--spawn-agent claude|codex|gemini|opencode --spawn-cwd DIR [--visible] [--spawn-model glm]]
+  intercom ask <claude|codex|google|glm> [--new] <prompt|->
+                                              ask another agent; prints its answer (one conversation per target)
+  intercom switch [claude|codex|google|glm|back] [prompt…]
+                                              in an agent session: send what you type to another agent
   intercom status <id>                        message status and reply
+  intercom await <id> [--timeout 10m]         wait for a reply and print it
   intercom inbox [<session>]                  messages waiting for a session
   intercom name <new>                         rename the current session
   intercom forget <session>                   remove a session on this device
@@ -48,7 +54,8 @@ Usage:
                                               live view of this device's agents
   intercom attach <session>                   open a session's tmux pane (visible spawns)
   intercom login [--hub URL] [--machine NAME] | logout | devices | revoke <machine>
-  intercom setup [--dry-run] [--local] [--no-auto-update] | doctor
+  intercom interface [cli|mcp [claude|codex …]]
+  intercom setup [--interface cli|mcp] [--dry-run] [--local] [--no-auto-update] | doctor
   intercom daemon                             run the daemon (normally via launchd/systemd)
   intercom launch opencode [args]             run OpenCode so intercom can reach it (setup installs ic-opencode)
   intercom mcp [--agent claude|codex|gemini|opencode]  stdio MCP server (registered by setup)
@@ -97,6 +104,12 @@ func Main(args []string) int {
 		return cmdAttach(rest)
 	case "update":
 		return cmdUpdate(rest)
+	case "ask":
+		return cmdAsk(rest)
+	case "switch":
+		return cmdSwitch(rest)
+	case "await":
+		return cmdAwait(rest)
 	case "auto-update":
 		return cmdAutoUpdate(rest)
 	case "send":
@@ -134,6 +147,8 @@ func Main(args []string) int {
 		return call(LoginFunc, rest)
 	case "logout":
 		return call(LogoutFunc, rest)
+	case "interface":
+		return setup.Interface(rest)
 	case "setup":
 		return call(SetupFunc, rest)
 	case "doctor":

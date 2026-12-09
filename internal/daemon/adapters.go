@@ -139,7 +139,12 @@ func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) err
 	if err != nil {
 		return err
 	}
-	h, err := headlessCommand(se, spawn != nil, perm, protocol.Wrap(&m.Env))
+	if mode := d.st.askMode(m.ID); mode != "" {
+		if p, ok := sessionPermArgs(se.Agent, mode); ok {
+			perm = p // a switched run uses the session's mode (D34)
+		}
+	}
+	h, err := headlessCommand(se, spawn != nil, perm, d.wrapMsg(se, m))
 	if err != nil {
 		return err
 	}
@@ -267,6 +272,7 @@ func (d *Daemon) rekeyLocked(oldID, newID string) {
 	}
 	_, _ = d.st.db.Exec(`UPDATE messages SET party=? WHERE party=?`, newID, oldID)
 	d.ring.alias(oldID, newID)
+	d.st.rekeyThreads(oldID, newID)
 	_ = d.st.saveSession(se)
 	if d.transport != nil {
 		d.transport.SyncSessions(false, []protocol.SessionInfo{d.info(se)}, []string{oldID})

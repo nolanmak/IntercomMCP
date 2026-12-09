@@ -302,8 +302,10 @@ func (d *Daemon) deliverAll() {
 			// A closed Codex TUI often leaves its thread loaded in Codex's
 			// app-server, which then owns it (headless resume fails with
 			// "already has an active writer"); codex queue reaches it there.
-			if profile(se.Agent).queue && m.Env.Spawn == nil && !strings.HasPrefix(se.SessionID, "pending-") {
-				if err := d.runQueue(se, protocol.Wrap(&m.Env)); err == nil {
+			// Only for sessions that ran interactively: a headless-only thread isn't
+			// loaded in an app-server, and codex queue would accept it and never run it.
+			if profile(se.Agent).queue && m.Env.Spawn == nil && !strings.HasPrefix(se.SessionID, "pending-") && se.Origin != "spawned" {
+				if err := d.runQueue(se, d.wrapFor(se.Agent, &m.Env)); err == nil {
 					se.State = StateIdle
 					d.handOver(se, m, false)
 					continue
@@ -323,9 +325,9 @@ func (d *Daemon) deliverAll() {
 			continue
 		}
 		// idle live session: push adapters in order (§7.3).
-		text := protocol.Wrap(&m.Env)
+		text := d.wrapFor(se.Agent, &m.Env)
 		switch {
-		case d.subs[se.AgentPID] != nil && d.subs[se.AgentPID].channel:
+		case d.subs[se.AgentPID] != nil && d.subs[se.AgentPID].channel && d.interfaceFor(se.Agent) != "cli":
 			sub := d.subs[se.AgentPID]
 			m.ReservedUntil = d.now().Unix() + 10
 			_ = d.st.putMsg(m)
@@ -514,8 +516,8 @@ func (d *Daemon) replyArrived(env *protocol.Envelope) {
 	if se == nil || out.Party == CLISessionID || !se.live() {
 		return
 	}
-	if d.blockedOn(out.ID) {
-		return
+	if d.blockedOn(out.ID) || d.st.isAsk(out.ID) {
+		return // ask replies are kept for status/await only (§8.5)
 	}
 	in := &Msg{ID: env.ID, Dir: "in", Kind: protocol.KindReply, Env: *env, Status: protocol.StAtDevice, Party: se.SessionID,
 		Thread: env.Thread, NotBefore: d.now().Add(replyGrace).Unix(), Expires: env.Expiry().Unix()}
@@ -636,7 +638,7 @@ func (d *Daemon) handleAwait(req sockapi.Request) *sockapi.Response {
 		return errResp("no_message", "unknown message id")
 	}
 	d.waitTerminal(req.ID, clampWait(req.WaitS))
-	return d.viewResp(req.ID)
+	return d.viewWithActivity(req.ID)
 }
 
 func (d *Daemon) handleStatus(req sockapi.Request) *sockapi.Response { return d.viewResp(req.ID) }

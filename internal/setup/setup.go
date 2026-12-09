@@ -11,6 +11,7 @@ import (
 	"path/filepath"
 	"regexp"
 	"runtime"
+	"slices"
 	"strings"
 	"time"
 
@@ -77,6 +78,7 @@ func Setup(args []string, login func([]string) int) int {
 	local := fs.Bool("local", false, "skip hub sign-in (single-device use)")
 	noService := fs.Bool("no-service", false, "don't install the background service")
 	noAutoUpdate := fs.Bool("no-auto-update", false, "don't install the auto-update job")
+	override := fs.String("interface", "", "agent interface: cli or mcp")
 	if fs.Parse(args) != nil {
 		return 2
 	}
@@ -89,20 +91,59 @@ func Setup(args []string, login func([]string) int) int {
 		}
 	}
 
-	_ = config.EnsureHome()
-	cfg, _ := config.Load()
+	cfg, err := config.Load()
+	if err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		return 1
+	}
+	_, claudeErr := exec.LookPath("claude")
+	_, codexErr := exec.LookPath("codex")
+	hasClaude := claudeErr == nil || fileExists(filepath.Join(home(), ".claude"))
+	hasCodex := codexErr == nil || fileExists(codexHome())
+	modes := map[string]string{}
+	overrideSet := false
+	fs.Visit(func(f *flag.Flag) { overrideSet = overrideSet || f.Name == "interface" })
+	if overrideSet && *override != "cli" && *override != "mcp" {
+		fmt.Fprintln(os.Stderr, "--interface must be cli or mcp")
+		return 2
+	}
+	for _, agent := range []string{"claude", "codex"} {
+		if (agent == "claude" && !hasClaude) || (agent == "codex" && !hasCodex) {
+			continue
+		}
+		mode := *override
+		if mode == "" {
+			mode = cfg.InterfaceFor(agent)
+		}
+		if err := validateInterface(agent, mode); err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 2
+		}
+		modes[agent] = mode
+	}
+
 	if !*local && !cfg.SignedIn() && !*dry {
 		fmt.Println("Signing in to the hub (use --local to skip)…")
 		if login(nil) != 0 {
 			fmt.Println("Sign-in failed; continuing with local-only setup. Run `intercom login` later.")
 		}
-	}
-
-	if *noAutoUpdate {
-		if c, err := config.Load(); err == nil {
-			c.SetAutoUpdate(false)
-			_ = c.Save()
+		cfg, err = config.Load()
+		if err != nil {
+			fmt.Fprintln(os.Stderr, err)
+			return 1
 		}
+	}
+	if *noAutoUpdate {
+		step("disable auto-update", func() error {
+			cfg.SetAutoUpdate(false)
+			return cfg.Save()
+		})
+	}
+	if err := p.do("install ~/.local/bin/intercom link", func() error { return installIntercomLink(bin) }); err != nil {
+		if modes["claude"] == "cli" {
+			return 1
+		}
+		failed = true
 	}
 	if !*noService {
 		switch runtime.GOOS {
@@ -121,19 +162,19 @@ func Setup(args []string, login func([]string) int) int {
 		}
 	}
 
-	if _, err := exec.LookPath("claude"); err == nil || fileExists(filepath.Join(home(), ".claude")) {
+	if hasClaude {
 		step("add intercom hooks to ~/.claude/settings.json", func() error { return installClaudeHooks(bin) })
-		step("register MCP server 'intercom' for Claude Code (user scope)", func() error { return registerClaudeMCP(bin) })
-		step("install launcher ~/.local/bin/ic-claude (Claude with intercom's channel)", func() error { return installLauncher(bin) })
-		step("install skill ~/.claude/skills/intercom/SKILL.md", func() error {
-			return writeSkill(filepath.Join(home(), ".claude", "skills", "intercom", "SKILL.md"))
+		step("configure Claude's "+modes["claude"]+" interface", func() error {
+			return applyInterface(cfg, bin, "claude", modes["claude"])
 		})
 	}
-	if _, err := exec.LookPath("codex"); err == nil || fileExists(codexHome()) {
-		step("add intercom hooks and MCP server to "+filepath.Join(codexHome(), "config.toml"), func() error { return installCodex(bin) })
-		step("install skill "+filepath.Join(codexHome(), "skills", "intercom", "SKILL.md"), func() error {
-			return writeSkill(filepath.Join(codexHome(), "skills", "intercom", "SKILL.md"))
+	if hasCodex {
+		step("configure Codex hooks and "+modes["codex"]+" interface", func() error {
+			return applyInterface(cfg, bin, "codex", modes["codex"])
 		})
+	}
+	if hasClaude {
+		step("install /switch and allow intercom ask/switch in Claude", func() error { return installClaudeSwitch(bin) })
 	}
 	if _, err := exec.LookPath("gemini"); err == nil || fileExists(filepath.Join(home(), ".gemini")) {
 		step("add intercom hooks and MCP server to ~/.gemini/settings.json", func() error { return installGemini(bin) })
@@ -147,8 +188,9 @@ func Setup(args []string, login func([]string) int) int {
 	}
 	fmt.Println()
 	fmt.Println("Next steps:")
-	fmt.Println("  • Start Claude with `ic-claude` so messages reach it even while idle (confirm the one-time")
-	fmt.Println("    development-channel prompt). Plain `claude` sessions still receive at their next turn end.")
+	if hasClaude {
+		printClaudeStart(modes["claude"])
+	}
 	fmt.Println("  • Start Codex once and choose \"Trust all\" when it says \"Hooks need review\".")
 	fmt.Println("  • Start OpenCode with `ic-opencode` (OpenCode 1.18+) so intercom can reach it.")
 	fmt.Println("  • Run `intercom doctor` to check everything.")
@@ -280,7 +322,7 @@ func installClaudeHooks(bin string) error {
 		groups, _ := hooks[ev].([]any)
 		groups = withoutIntercom(groups)
 		groups = append(groups, map[string]any{"hooks": []any{map[string]any{
-			"type": "command", "command": fmt.Sprintf("%s hook claude %s", shellQuote(bin), ev), "timeout": 10,
+			"type": "command", "command": fmt.Sprintf("%s hook claude %s", shellQuote(bin), ev), "timeout": hookTimeout(ev),
 		}}})
 		hooks[ev] = groups
 	}
@@ -350,24 +392,52 @@ func installLauncher(bin string) error {
 export INTERCOM_CHANNEL=1
 exec claude --dangerously-load-development-channels server:intercom "$@"
 `, bin)
-	return os.WriteFile(filepath.Join(dir, "ic-claude"), []byte(body), 0o755)
+	path := claudeLauncherPath()
+	if _, err := os.Lstat(path); err == nil {
+		b, err := os.ReadFile(path)
+		if err != nil {
+			return err
+		}
+		if !isManagedClaudeLauncher(b) {
+			return fmt.Errorf("%s is not managed by intercom", path)
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
+	}
+	return os.WriteFile(path, []byte(body), 0o755)
 }
 
-func writeSkill(path string) error {
-	if b, err := os.ReadFile(path); err == nil && !strings.Contains(string(b), skill.Marker) {
-		return fmt.Errorf("%s exists and is not managed by intercom; leaving it alone", path)
+func writeSkill(path, content string) error {
+	b, err := os.ReadFile(path)
+	if err == nil {
+		if !strings.Contains(string(b), skill.Marker) {
+			return fmt.Errorf("%s exists and is not managed by intercom", path)
+		}
+		if string(b) == content {
+			return nil
+		}
+	} else if !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
-	_ = os.MkdirAll(filepath.Dir(path), 0o755)
-	return os.WriteFile(path, []byte(skill.Content), 0o644)
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(content), 0o644)
 }
 
 // CodexBlock renders intercom's managed block for Codex's config.toml.
 func CodexBlock(bin string) string {
+	return codexBlock(bin, "mcp")
+}
+
+func codexBlock(bin, mode string) string {
 	var b strings.Builder
 	b.WriteString(codexBegin + "\n")
-	fmt.Fprintf(&b, "[mcp_servers.intercom]\ncommand = %q\nargs = [\"mcp\", \"--agent\", \"codex\"]\ntool_timeout_sec = 660\n\n", bin)
-	for _, t := range Tools {
-		fmt.Fprintf(&b, "[mcp_servers.intercom.tools.%s]\napproval_mode = \"approve\"\n\n", t)
+	if mode == "mcp" {
+		fmt.Fprintf(&b, "[mcp_servers.intercom]\ncommand = %q\nargs = [\"mcp\", \"--agent\", \"codex\"]\ntool_timeout_sec = 660\n\n", bin)
+		for _, t := range Tools {
+			fmt.Fprintf(&b, "[mcp_servers.intercom.tools.%s]\napproval_mode = \"approve\"\n\n", t)
+		}
 	}
 	for _, ev := range CodexEvents {
 		fmt.Fprintf(&b, "[[hooks.%s]]\n[[hooks.%s.hooks]]\ntype = \"command\"\ncommand = %q\n\n", ev, ev, shellQuote(bin)+" hook codex "+ev)
@@ -376,24 +446,39 @@ func CodexBlock(bin string) string {
 	return b.String()
 }
 
-func installCodex(bin string) error {
+func installCodex(bin, mode string) error {
 	path := filepath.Join(codexHome(), "config.toml")
-	cur, _ := os.ReadFile(path)
-	s := string(cur)
-	if len(cur) > 0 {
-		_ = os.WriteFile(path+".intercom-backup", cur, 0o600)
+	cur, err := os.ReadFile(path)
+	if err != nil && !errors.Is(err, os.ErrNotExist) {
+		return err
 	}
-	if i := strings.Index(s, codexBegin); i >= 0 {
-		if j := strings.Index(s[i:], codexEnd); j >= 0 {
-			s = s[:i] + s[i+j+len(codexEnd):]
+	user := string(cur)
+	before, after := user, ""
+	if start := strings.Index(user, codexBegin); start >= 0 {
+		end := strings.Index(user[start:], codexEnd+"\n")
+		if end < 0 {
+			return fmt.Errorf("%s contains an incomplete intercom managed block", path)
 		}
+		before, after = user[:start], user[start+end+len(codexEnd)+1:]
+	} else if before != "" {
+		before = strings.TrimRight(before, "\n") + "\n\n"
 	}
-	if strings.Contains(s, "[mcp_servers.intercom]") {
+	if strings.Contains(before+after, "[mcp_servers.intercom]") {
 		return fmt.Errorf("%s already defines [mcp_servers.intercom] outside intercom's managed block; remove it and rerun", path)
 	}
-	s = strings.TrimRight(s, "\n") + "\n\n" + CodexBlock(bin)
-	_ = os.MkdirAll(filepath.Dir(path), 0o755)
-	return os.WriteFile(path, []byte(strings.TrimLeft(s, "\n")), 0o600)
+	next := before + codexBlock(bin, mode) + after
+	if next == user {
+		return nil
+	}
+	if len(cur) > 0 {
+		if err := os.WriteFile(path+".intercom-backup", cur, 0o600); err != nil {
+			return err
+		}
+	}
+	if err := os.MkdirAll(filepath.Dir(path), 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(path, []byte(next), 0o600)
 }
 
 func opencodeDir() string {
@@ -518,15 +603,43 @@ func Doctor(args []string) int {
 		warn("policy receive = false: this device accepts no messages")
 	}
 
+	cfg, cfgErr := config.Load()
+	check(cfgErr == nil, "config.toml parses", config.ConfigPath())
+	if cfgErr != nil {
+		cfg = &config.Config{}
+	}
+	for _, agent := range []string{"claude", "codex", "gemini", "opencode"} {
+		mode := cfg.InterfaceFor(agent)
+		fmt.Printf("      %s interface: %s\n", agent, mode)
+		if mode != "cli" {
+			continue
+		}
+		fix := "run `intercom setup`"
+		check(validateInterface(agent, mode) == nil, agent+" CLI interface supported", "run `intercom interface mcp "+agent+"`")
+		b, err := os.ReadFile(skillPath(agent))
+		check(err == nil && string(b) == skill.CLIContent, agent+" CLI skill", fix)
+		check(pointsToBinary(intercomLinkPath(), binPath()), "~/.local/bin/intercom link", fix)
+		if agent == "claude" {
+			settings, err := readSettingsJSON(claudeSettingsPath())
+			_, allow := allowList(settings)
+			check(err == nil && slices.Contains(allow, any(claudeAgentRule)), "Claude permission "+claudeAgentRule, fix)
+			_, err = os.Lstat(claudeLauncherPath())
+			check(os.IsNotExist(err), "ic-claude launcher removed", fix)
+			warn("idle Claude channel push is off in CLI mode; delivery uses the stop hook or tmux")
+		}
+	}
+
 	if _, err := exec.LookPath("claude"); err == nil {
 		b, _ := os.ReadFile(filepath.Join(home(), ".claude", "settings.json"))
 		for _, ev := range ClaudeEvents {
 			check(strings.Contains(string(b), "hook claude "+ev), "Claude hook "+ev, "run `intercom setup`")
 		}
-		out, _ := exec.Command("claude", "mcp", "get", "intercom").CombinedOutput()
-		check(strings.Contains(string(out), "mcp"), "Claude MCP server 'intercom'", "run `intercom setup`")
-		_, lerr := os.Stat(filepath.Join(home(), ".local", "bin", "ic-claude"))
-		check(lerr == nil, "ic-claude launcher", "run `intercom setup`")
+		if cfg.InterfaceFor("claude") == "mcp" {
+			out, _ := exec.Command("claude", "mcp", "get", "intercom").CombinedOutput()
+			check(strings.Contains(string(out), "mcp"), "Claude MCP server 'intercom'", "run `intercom setup`")
+			_, lerr := os.Stat(filepath.Join(home(), ".local", "bin", "ic-claude"))
+			check(lerr == nil, "ic-claude launcher", "run `intercom setup`")
+		}
 		if v, err := exec.Command("claude", "--version").Output(); err == nil {
 			fmt.Println("      claude", strings.TrimSpace(string(v)))
 		}
@@ -536,7 +649,11 @@ func Doctor(args []string) int {
 	if _, err := exec.LookPath("codex"); err == nil {
 		b, _ := os.ReadFile(filepath.Join(codexHome(), "config.toml"))
 		s := string(b)
-		check(strings.Contains(s, codexBegin), "Codex hooks and MCP server", "run `intercom setup`")
+		if cfg.InterfaceFor("codex") == "cli" {
+			check(strings.Contains(s, codexBegin) && !strings.Contains(s, "[mcp_servers.intercom]"), "Codex hooks with MCP disabled", "run `intercom setup`")
+		} else {
+			check(strings.Contains(s, codexBegin), "Codex hooks and MCP server", "run `intercom setup`")
+		}
 		check(strings.Contains(s, ":stop:") && strings.Contains(s, "trusted_hash"), "Codex hooks trusted",
 			"start Codex once and choose \"Trust all\" at \"Hooks need review\"")
 		if v, err := exec.Command("codex", "--version").Output(); err == nil {
