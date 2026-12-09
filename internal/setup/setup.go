@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -611,6 +612,7 @@ func Doctor(args []string) int {
 	}
 	warn := func(what string) { fmt.Println("warn ", what) }
 	info := func(what string) { fmt.Println("info ", what) }
+	_ = info // used by the tmux and spawn_roots reports (#36); main's visibleChecks prints these lines
 
 	resp, err := sockapi.Call(sockapi.Request{Op: sockapi.OpWhoami}, 3*time.Second)
 	check(err == nil, "daemon running", "run `intercom setup` (or `intercom daemon`)")
