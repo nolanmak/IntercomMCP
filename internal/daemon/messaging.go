@@ -638,7 +638,7 @@ func (d *Daemon) handleAwait(req sockapi.Request) *sockapi.Response {
 		return errResp("no_message", "unknown message id")
 	}
 	d.waitTerminal(req.ID, clampWait(req.WaitS))
-	return d.viewResp(req.ID)
+	return d.viewWithActivity(req.ID)
 }
 
 func (d *Daemon) handleStatus(req sockapi.Request) *sockapi.Response { return d.viewResp(req.ID) }

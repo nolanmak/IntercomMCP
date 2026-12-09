@@ -1,6 +1,6 @@
 # IntercomMCP — Specification
 
-Status: **v0.9** (2026-12-08). v0.7 and D25 are implemented; v0.8 (optional MCP) is parked. The v0.9 addition (D29–D32, §8.5, Stage 6) is designed, not built. This document is the source of truth. Coding agents build what is
+Status: **v0.10** (2026-12-09). v0.9 is implemented; v0.8 (optional MCP) is parked. The v0.10 addition (D33–D35, §8.6, Stage 7) is designed, not built. This document is the source of truth. Coding agents build what is
 written here; anything not written here is a question, not a license to guess. Decisions are numbered
 (D1…) so code, issues and amendments can cite them.
 
@@ -76,6 +76,9 @@ session on one machine to hand a task to a Claude session on another and get the
 | D30 | **`ask` runs on this machine only, in the caller's folder, and needs no `spawn_roots`.** It still obeys `receive`, `deny.cwd`, `deny.names` and `headless_permission_mode`. | `spawn_roots` guards against prompts arriving from other machines. An `ask` comes from a session or person already on this machine and in that folder. The permission mode still limits what the target may do. |
 | D31 | **Google is a headless-only agent, `agy`.** It is spawned and resumed with `agy -p … --output-format json [--conversation <id>]`. It has no hooks, so it can't be a live session, receive at turn end, or show steps in `watch`. Those stay #45. | S10 showed that `agy -p` resumes a conversation by id and reports errors clearly. That is all `ask` needs. |
 | D32 | **`/switch <target>` makes the target who you are talking to, inside your session.** While it's set, everything you type goes to the target through `ask`, and its reply appears as the session's answer. Mechanism: intercom's `UserPromptSubmit` hook runs the ask and returns the reply as `additionalContext`, telling the session's own agent to print it verbatim as `<target>: …`. `/switch back` (or `/switch <own agent>`) ends it. `/switch <target> <prompt>` sends one message without switching. | S10 showed that a hook that blocks the prompt shows the reply but puts your text back in the input box. The `additionalContext` route shows the reply as a normal answer, clears the input, and keeps the conversation in the session's context. The cost is a tiny turn of the session's own model to print it. |
+| D33 | **`/switch` hands the target this session, not just one message** (§8.6). Each forwarded message carries the session's conversation since the last hand-off, rendered from the session's transcript: the whole conversation on the first switch, up to a size cap. | The user switches mid-task and types "continue". The target must know what "continue" refers to. A target that only gets the typed line can't help. |
+| D34 | **A switched target runs with the session's own permission mode**, not `headless_permission_mode`. Claude `default`/`plan` → Codex `-s read-only`; `acceptEdits` → `-s workspace-write`; `bypassPermissions` → `--dangerously-bypass-approvals-and-sandbox`. `ask` keeps using policy (D30). | The user is in the session and chose its mode. A target that can't edit when the session can isn't "using Codex in this session". `ask` is also used by agents on their own, so it keeps the policy default. |
+| D35 | **The session sees what the target did.** The hook output includes the target's activity (commands it ran, files it changed) followed by its answer, and the session's agent prints it verbatim. When the user switches back, it's all in the session's history. | The user wants to see the target work in the same session. Answer-only output hides edits and commands. |
 
 ## 3. Non-goals (v1)
 
@@ -1088,6 +1091,39 @@ through `intercom agent …` shell commands (`cli`). Unrelated to the `Transport
 - **`intercom await <id> [--timeout DUR]`** is added to the plain CLI (§8.3). It waits for a message
   you sent and prints the reply, with the same exit codes as `ask`.
 
+### 8.6 Switch hand-off (D33–D35)
+
+- **History.** The `UserPromptSubmit` payload's `transcript_path` is the session's transcript. The
+  daemon renders the part after the thread's `history_off` (a new column on `threads`; 0 for a new
+  thread) as plain text:
+  - `User: …` for typed user messages;
+  - `Claude: …` for assistant text;
+  - `Claude ran <tool>: <one-line input>` and `→ <output, first 400 chars>` for tool calls and
+    results.
+
+  Hook-injected context, system lines and intercom deliveries are skipped. The rendering is capped at
+  60,000 characters, keeping the most recent part, with a first line `(earlier conversation omitted)`
+  when cut. After a successful forward, `history_off` is set to the transcript's size at the time it
+  was read. The forwarded prompt is:
+
+  `This is a Claude Code session the user just handed to you (<target>). Here is the conversation so
+  far (or: since your last turn):` + rendering + `The user's new message:` + the typed text.
+- **Permission mode (D34).** The hook passes `permission_mode` from its payload. `ask` maps it for
+  Codex as D34 says; `agy` maps `default`/`plan` → `--mode plan` with read-only commands,
+  `acceptEdits` → `--mode accept-edits`, and `bypassPermissions` →
+  `--dangerously-skip-permissions`. A mode it doesn't know → the policy default. The mode applies
+  to that run only; the session record keeps no mode.
+- **Activity (D35).** The daemon keeps the run events of the ask's headless run (§7.12, from the
+  normalizer) and returns them with the reply: each `run.tool` as `$ <command>` or `<tool>: <args>`,
+  at most 40 lines, then the reply. The hook context tells the agent to print the activity block and
+  the reply verbatim, starting with `<target>:`.
+- **Footer.** Messages sent by `ask` and `/switch` end with `Answer the user directly; your final
+  message is shown to them.` and never mention the `reply` tool (§7.8). The reply tool fails inside
+  headless runs, which was seen live.
+- **Scope.** This covers Codex, GLM (Codex on GLM) and Google (`agy`). A `/switch claude` from a
+  Codex session waits for Codex `/switch` support (§8.5).
+
+
 ## 9. Hub
 
 ### 9.1 HTTP endpoints
@@ -1326,6 +1362,19 @@ R1/R3 disclosure), `docs/self-host.md`.
 - Exit: on a clean macOS user account and a clean Linux box with Claude Code and Codex already logged
   in, the release binary + `intercom setup` + `test/e2e/local.sh` pass with no manual config edits.
 
+**Stage 7 — Switch hand-off (v0.10).**
+- **7a — Hand-off.** History rendering, `history_off`, the permission mode, the activity block and the
+  footer.
+
+  Exit: unit tests for rendering a recorded Claude transcript (skips, cap, tool lines), that only the
+  delta is sent on the second forward, the mode mapping for each Claude mode, the activity lines from
+  a recorded Codex run, and the footer. A live Claude session in a hidden tmux pane (`--permission-mode
+  bypassPermissions`):
+  - Claude does some work, then `/switch codex`, then the user types `continue`. Codex's answer shows
+    it knows the task.
+  - A request to edit a file shows `$ …` activity and the edit lands.
+  - After `/switch back`, Claude knows what Codex did.
+
 **Stage 6 — Ask and switch (v0.9).** Do not start a step before the previous step's exit passes.
 - **6a — Spike S10.** These results are recorded in `docs/spikes.md`.
   - Already shown: a Claude `UserPromptSubmit` hook's `additionalContext` makes Claude print the reply
@@ -1483,6 +1532,8 @@ and answering with `reply`; ignoring a message id already handled (R6); not send
 ★ = load-bearing.
 
 ## Changelog
+
+- v0.10 (2026-12-09): switch hand-off. D33–D35, §8.6, Stage 7.
 
 - v0.9 (2026-12-08): ask and switch. D29–D32, §8.5, Stage 6.
 
