@@ -123,6 +123,7 @@ func Setup(args []string, login func([]string) int) int {
 
 	if _, err := exec.LookPath("claude"); err == nil || fileExists(filepath.Join(home(), ".claude")) {
 		step("add intercom hooks to ~/.claude/settings.json", func() error { return installClaudeHooks(bin) })
+		step("install ~/.claude/commands/switch.md and Claude permissions", installClaudeSwitch)
 		step("register MCP server 'intercom' for Claude Code (user scope)", func() error { return registerClaudeMCP(bin) })
 		step("install launcher ~/.local/bin/ic-claude (Claude with intercom's channel)", func() error { return installLauncher(bin) })
 		step("install skill ~/.claude/skills/intercom/SKILL.md", func() error {
@@ -279,8 +280,12 @@ func installClaudeHooks(bin string) error {
 	for _, ev := range ClaudeEvents {
 		groups, _ := hooks[ev].([]any)
 		groups = withoutIntercom(groups)
+		timeout := 10
+		if ev == "UserPromptSubmit" {
+			timeout = 900
+		}
 		groups = append(groups, map[string]any{"hooks": []any{map[string]any{
-			"type": "command", "command": fmt.Sprintf("%s hook claude %s", shellQuote(bin), ev), "timeout": 10,
+			"type": "command", "command": fmt.Sprintf("%s hook claude %s", shellQuote(bin), ev), "timeout": timeout,
 		}}})
 		hooks[ev] = groups
 	}

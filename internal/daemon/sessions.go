@@ -62,6 +62,7 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 		d.logf("event %s %s new session %s", req.Agent, req.Event, p.SessionID)
 	}
 
+	var switchTo string
 	switch req.Event {
 	case "SessionStart":
 		if se != nil && p.Source == "compact" {
@@ -135,6 +136,9 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 			break
 		}
 		se.LastStartHook = req.HookTime
+		if profile(se.Agent).promptHook && (se.InFlight == "" || se.TurnStarted) {
+			switchTo = se.SwitchTo
+		}
 		if se.InFlight != "" {
 			if !se.TurnStarted {
 				se.TurnStarted = true
@@ -194,7 +198,7 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 		d.syncSession(se)
 	}
 	d.poke()
-	return &sockapi.Response{OK: true, SessionID: p.SessionID}
+	return &sockapi.Response{OK: true, SessionID: p.SessionID, SwitchTo: switchTo}
 }
 
 // handlePrinted commits a stop-hook hand-over.
@@ -232,11 +236,16 @@ func (d *Daemon) ensure(se *Session, req sockapi.Request, p hookPayload) *Sessio
 
 // register creates a new session record.
 func (d *Daemon) register(agent, sessionID, cwd, origin string) *Session {
+	se := d.newSession(agent, sessionID, cwd, origin)
+	d.sessions[sessionID] = se
+	_ = d.st.saveSession(se)
+	return se
+}
+
+func (d *Daemon) newSession(agent, sessionID, cwd, origin string) *Session {
 	now := d.now().Unix()
 	se := &Session{SessionID: sessionID, Agent: agent, Cwd: cwd, Origin: origin, State: StateIdle, Created: now, LastActivity: now}
 	se.Name = d.uniqueName(config.Normalize(filepath.Base(cwd), 36, "session"), sessionID)
-	d.sessions[sessionID] = se
-	_ = d.st.saveSession(se)
 	return se
 }
 
@@ -302,6 +311,7 @@ func (d *Daemon) forget(se *Session, why string) {
 	for _, m := range d.st.queryMsgs(`dir='in' AND party=? AND status=?`, se.SessionID, protocol.StAtDevice) {
 		d.failIn(m, protocol.SessionGone, why)
 	}
+	_ = d.st.dropAskSession(se.SessionID)
 	se.State = StateForgotten
 	se.ForgottenAt = d.now().Unix()
 	se.AgentPID = 0
@@ -580,7 +590,7 @@ func (d *Daemon) checkLiveness() {
 	// policy: resume_dormant switched off → forget dormant sessions (§6.3).
 	if !d.pol.Get().ResumeDormant {
 		for _, se := range d.sessions {
-			if se.State == StateDormant {
+			if se.State == StateDormant && se.AskSpawn == "" {
 				d.forget(se, "resume_dormant disabled")
 			}
 		}
