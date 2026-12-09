@@ -43,10 +43,12 @@ func Run(agent, event string, stdin io.Reader, stdout io.Writer) int {
 	if err == nil && resp != nil && resp.Switch != "" && event == "UserPromptSubmit" {
 		// /switch (D32): the one hook that may wait (setup gives it 900 s).
 		var p struct {
-			Prompt string `json:"prompt"`
+			Prompt         string `json:"prompt"`
+			TranscriptPath string `json:"transcript_path"`
+			PermissionMode string `json:"permission_mode"`
 		}
 		_ = json.Unmarshal(payload, &p)
-		_, _ = stdout.Write(append(runSwitch(resp.SessionID, resp.Switch, p.Prompt), '\n'))
+		_, _ = stdout.Write(append(runSwitch(resp.SessionID, resp.Switch, p.Prompt, p.TranscriptPath, p.PermissionMode), '\n'))
 		return 0
 	}
 	if err != nil || resp == nil || resp.Block == "" {
