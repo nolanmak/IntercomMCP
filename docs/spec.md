@@ -1,6 +1,6 @@
 # IntercomMCP — Specification
 
-Status: **v0.8** (2026-12-08). v0.7 (and D25) is implemented. The v0.8 addition (D26–D28, §8.4, Stage 5) is designed and parked behind v0.9 (`ask`/`switch`); it is not built. This document is the source of truth. Coding agents build what is
+Status: **v0.9** (2026-12-08). v0.7 and D25 are implemented; v0.8 (optional MCP) is parked. The v0.9 addition (D29–D32, §8.5, Stage 6) is designed, not built. This document is the source of truth. Coding agents build what is
 written here; anything not written here is a question, not a license to guess. Decisions are numbered
 (D1…) so code, issues and amendments can cite them.
 
@@ -72,6 +72,10 @@ session on one machine to hand a task to a Claude session on another and get the
 | D26 | **The agent interface is a per-agent choice: `mcp` (default) or `cli`** (§8.4). In `cli` mode intercom registers no MCP server for that agent; the agent uses `intercom` commands through its shell, taught by a CLI variant of the skill. Hooks and the daemon are the same in both modes. | Each MCP server is a process per open session (measured on macOS: about 5 MB each and 0% CPU when idle; 16 of them on one machine) plus tool descriptions in the context of agents that load tool schemas up front. Some users would rather spend nothing until intercom is used. The daemon and hooks are what make delivery work, so they stay. |
 | D27 | **`intercom agent …` is a complete agent interface for `cli` agents** (§8.4). It mirrors the seven MCP tools with the same semantics and JSON output, resolves the calling session by §6.5 with an explicit agent hint, and never falls back to the `cli` pseudo-session. Plain `intercom` commands are unchanged. | A `cli` agent must be able to do everything an `mcp` agent can, or switching modes silently removes features. Today the CLI identifies its caller from environment variables only, so inside Codex (which exports no session id) it sends as the `cli` pseudo-session. |
 | D28 | **`cli` mode gives up idle push into Claude** (`claude-channel`, which needs an MCP subscription), so `cli` mode removes `ic-claude`. Claude sessions in `cli` mode receive through `stop-hook` and `tmux` only. The only other delivery difference is the wrapper footer (§8.4). | Stated so nobody builds a second push path. The trade is documented in `doctor` and the README. |
+| D29 | **`intercom ask <target> <prompt>` talks to another agent and prints its answer** (§8.5). Targets: `claude`, `codex`, `google` (the Antigravity CLI, `agy`) and `glm` (Codex on GLM, D25). Each calling session keeps **one conversation per target**: the first ask starts a headless session on this machine, and later asks resume it, so the target remembers. | The user wants to prompt any vendor's agent from the session they are in and see the answer there, the way T3 Code puts several agents in one thread. Resuming one session per target is what makes follow-ups work. |
+| D30 | **`ask` runs on this machine only, in the caller's folder, and needs no `spawn_roots`.** It still obeys `receive`, `deny.cwd`, `deny.names` and `headless_permission_mode`. | `spawn_roots` guards against prompts arriving from other machines. An `ask` comes from a session or person already on this machine and in that folder. The permission mode still limits what the target may do. |
+| D31 | **Google is a headless-only agent, `agy`.** It is spawned and resumed with `agy -p … --output-format json [--conversation <id>]`. It has no hooks, so it can't be a live session, receive at turn end, or show steps in `watch`. Those stay #45. | S10 showed that `agy -p` resumes a conversation by id and reports errors clearly. That is all `ask` needs. |
+| D32 | **`/switch <target>` makes the target who you are talking to, inside your session.** While it's set, everything you type goes to the target through `ask`, and its reply appears as the session's answer. Mechanism: intercom's `UserPromptSubmit` hook runs the ask and returns the reply as `additionalContext`, telling the session's own agent to print it verbatim as `<target>: …`. `/switch back` (or `/switch <own agent>`) ends it. `/switch <target> <prompt>` sends one message without switching. | S10 showed that a hook that blocks the prompt shows the reply but puts your text back in the input box. The `additionalContext` route shows the reply as a normal answer, clears the input, and keeps the conversation in the session's context. The cost is a tiny turn of the session's own model to print it. |
 
 ## 3. Non-goals (v1)
 
@@ -97,7 +101,7 @@ Not built, and not to be built by default:
   runs Ghostty ≥ 1.4 (scripting) and asks for it. Carrying cost zero: a new split would just run
   `intercom attach <session>`.
 - No reach into Google Antigravity's built-in agent, which has no hooks or CLI that intercom can use.
-  Google models are reached through Gemini CLI. Agents run in Antigravity's terminal (or any IDE's)
+  Google models are reached through the Antigravity CLI (`agy`, D31). Agents run in Antigravity's terminal (or any IDE's)
   are ordinary sessions.
 - No interrupting a running turn. Delivery happens only when a session is not mid-turn (D12); the
   `stop-hook` adapter delivers *at* a turn's end, which is the boundary, not an interruption.
@@ -107,7 +111,7 @@ Not built, and not to be built by default:
 - No broadcast or group messages. One message, one recipient session.
 - No web UI. CLI and MCP only.
 - No Windows. macOS and Linux only.
-- No agents beyond Claude Code, Codex, Gemini CLI and OpenCode (§6.7 says what adding one takes).
+- No agents beyond Claude Code, Codex, Gemini CLI, OpenCode and the Antigravity CLI (`agy`, headless only, D31). §6.7 says what adding one takes.
 - No cross-user messaging (D10), GitHub-org gating, or contacts — v2.
 - No end-to-end encryption or message signing in v1 (§10.3, R1).
 - No billing or account-management UI on the hosted hub.
@@ -950,6 +954,139 @@ through `intercom agent …` shell commands (`cli`). Unrelated to the `Transport
   shared MCP servers.
 
 
+### 8.5 Ask and switch (D29–D32)
+
+**`intercom ask <target> [--new] [--timeout DUR] [--json] <prompt|->`**
+- **Targets.**
+  - `claude`: agent `claude`.
+  - `codex`: agent `codex`.
+  - `google`: agent `agy`, D31.
+  - `glm`: agent `codex` with `model: "glm"`, D25.
+
+  An unknown target exits 2 with the list of targets.
+- **Socket op.** `ask` is its own socket operation (`OpAsk`), not a `send` with `spawn`. Only this op
+  skips `spawn_roots` (D30). A plain `send --spawn-agent` or an MCP `send` with `spawn` keeps every
+  check. An ask never builds an envelope for the hub: target sessions are on this machine.
+- **Caller.** The CLI resolves it in §6.5 order:
+  1. `INTERCOM_SPAWN` (step 0).
+  2. `INTERCOM_SESSION_ID`.
+  3. `CLAUDE_CODE_SESSION_ID`.
+  4. The agent process walk, stopping only at a process whose basename is exactly an agent name.
+
+  If the walk finds an agent process but no live session for it, the ask exits 4. Only a shell with
+  no agent process above it is the plain-terminal caller `cli`.
+- **Folder.**
+  - A session caller's ask runs in that session's recorded `cwd`. The daemon uses its own record,
+    not a path from the client.
+  - The `cli` caller's ask runs in the CLI's current folder, sent with the op. This is the user's
+    own terminal, on the same trust footing as running the agent there by hand.
+- **Thread.**
+  - **Key.** It is (caller, target, folder). A caller that moves to another folder gets a new thread
+    there. The daemon stores threads in a `threads` table with a unique key: caller, target, folder,
+    session id, created, last used.
+  - **Write.** The row is written when the ask registers the spawned session (§7.9), in the same
+    transaction. If the spawn fails, the row is deleted.
+  - **Races.** Asks with the same key are serialized by the daemon, so two racing asks can't both
+    spawn.
+  - **Re-key.** When the target session is re-keyed (`pending-…` → real id, §6.3), the row follows.
+  - **End.** The thread is dropped when its target session is forgotten, or when it hasn't been used
+    for 14 days. A caller that starts a new conversation (Claude `/clear`) has a new session id, so
+    it starts new threads. The old ones expire.
+  - **No memory.** If policy `resume_dormant = false`, the target is forgotten after each run, so
+    there is no memory. `ask` prints `(no memory: resume_dormant is off)` on stderr each time and
+    still answers.
+  - `--new` drops the thread before asking.
+- **Run.**
+  - With no thread, the daemon spawns a headless session of the target's agent in the folder.
+  - With a thread, it sends the prompt to that session, normally a headless resume (§7.9).
+  - The prompt goes in the §7.8 wrapper. `ask` waits for the reply, up to `--timeout` (default 10
+    minutes).
+- **Replies to asks are never delivered into the caller session** (the §7.5 delivery table does
+  not apply). They are stored for `intercom status` and `intercom await` only. This includes a
+  reply that arrives after the ask timed out. The outbound message row is marked `ask`.
+- **Output.**
+  - It prints the reply text with the `[auto-reply: …]` line removed, and exits 0.
+  - On failure it prints `<target> failed: <reason>` on stderr and exits 1.
+  - On timeout it prints `<target> is still working (id <msg>); run intercom await <msg>` and exits
+    3.
+  - Exits 2 for usage errors and 4 for an unresolved agent caller.
+  - `--json` prints `{target, reply, id, session}`.
+- **Policy (D30).** `receive = false`, `deny.cwd` and `deny.names` refuse it with
+  `rejected_by_policy`. `max_headless` applies, and if it is full the ask waits.
+- **Watch.** An ask is an ordinary message, so `intercom watch` shows it. Run events appear for
+  Claude and Codex; `agy` has no stream yet.
+
+**`agy` agent profile (D31)**
+- **Spawn:** `agy -p "<wrapped>" --output-format json <perm>`.
+- **Resume:** the same command plus `--conversation <id>`.
+- **Session id:** learned from `conversation_id` in the output. The session is `pending-…` until
+  then (§6.3 re-key).
+- **Reply:** the `response` field. `status != "SUCCESS"`, an `error` field or a non-zero exit gives
+  no text.
+- **Permission mapping:**
+
+  | Mode | Flags |
+  |---|---|
+  | `default` | `--mode plan`. S10: with no mode, headless `agy` runs tools freely; plan mode is read-only. A request plan mode can't carry out gets an empty reply, which fails as `turn_ended_without_reply` |
+  | `edits` | `--mode accept-edits` |
+  | `bypass` | `--dangerously-skip-permissions` |
+
+- **Profile fields:** `streams = false`, `visibleSpawn = false`, no hooks, no `stopHook` and no
+  `promptHook`. An `agy` session is only ever `dormant` or `running-headless`.
+- **Local only.** `agy` sessions are never synced to the hub (they're excluded from `SyncSessions`),
+  and `agy` is not a `spawn.agent` value on the wire, so the hub, D16 and the schema don't change.
+  Remote machines can't message them. Asks are local.
+- **Wrapper footer.** For agents without intercom tools (`agy`), the §7.8 footer says
+  `End your turn; your final message is sent back automatically.`
+- **`edits`:** S10 (6a) checks that `--mode accept-edits` edits without prompting.
+
+**`/switch` (D32)**
+- **Setting.** It is a per-session field, `switch_to` (a target, or empty).
+  - `intercom switch <target>` sets it.
+  - `intercom switch back`, or naming the target that matches the session's own agent with no model
+    (a Claude session's `claude`, a plain Codex session's `codex`), clears it. To ask a separate
+    Claude from a Claude session, use `intercom ask claude`.
+  - `intercom switch` alone shows it.
+  - `intercom switch <target> <prompt…>` runs one `ask` without changing it.
+
+  These need a calling session (exit 4 without one).
+- **Which sessions can switch.** Only sessions whose agent profile has `promptHook`: a
+  `UserPromptSubmit` hook that can return `additionalContext`. That is Claude, which S10 confirmed.
+  Codex gets it only if S10 (6d) confirms it. For any other agent, `intercom switch` exits 2 with the
+  reason.
+- **Hook.** intercom's `UserPromptSubmit` hook acts when the session has `switch_to`, except when:
+  - the prompt starts with `/switch` (slash commands handle it);
+  - the prompt starts with `<intercom-message` (an intercom delivery, §7.8);
+  - a message is in flight with `in_flight_turn_started` false (our own hand-over).
+
+  Otherwise:
+  - It reports the turn start to the daemon first, as today.
+  - It runs the ask synchronously, with a timeout of 840 s, on the same thread as
+    `intercom ask <switch_to>`, so `/switch` and `ask` share memory.
+  - It prints
+    `{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":…}}`. The context
+    says: the user is talking to `<target>`; the message was sent to it; print the reply below
+    verbatim, starting with `<target>:`, and do nothing else.
+  - If the ask fails, the context says to print `<target> failed: <reason>`. If it timed out, it
+    says to print `<target> is still working (id …); /switch <target> "status" or intercom await …`.
+  - This is the one exception to §6.2's "prints nothing, gives up after 2 s".
+  - `setup` gives intercom's Claude `UserPromptSubmit` hook a `timeout` of 900 s (and Codex's, if
+    it gets `promptHook`). Every other hook keeps its short timeout.
+- **Slash command.**
+  - `setup` installs `~/.claude/commands/switch.md`. It runs `intercom switch $ARGUMENTS` with a Bash
+    `timeout` of 600000 ms and tells Claude to print its output verbatim. Its frontmatter allows
+    `Bash(intercom switch:*)`.
+  - S10 (6d) checks that `UserPromptSubmit` sees the typed `/switch …` text, so the hook can skip
+    it.
+  - Codex gets an equivalent only if S10 finds a Codex custom-command mechanism.
+- **Plain language.** The skill gets a section: to ask another agent, run
+  `intercom ask <target> "<prompt>"` (Bash `timeout` 600000 ms) and print the reply verbatim,
+  prefixed `<target>:`. To switch, run `intercom switch <target>`. `setup` adds
+  `Bash(intercom ask:*)` and `Bash(intercom switch:*)` to Claude's `permissions.allow`. It records them
+  as intercom's own in `config.toml` (`owned_rules`) and never removes a rule the user added.
+- **`intercom await <id> [--timeout DUR]`** is added to the plain CLI (§8.3). It waits for a message
+  you sent and prints the reply, with the same exit codes as `ask`.
+
 ## 9. Hub
 
 ### 9.1 HTTP endpoints
@@ -1188,7 +1325,38 @@ R1/R3 disclosure), `docs/self-host.md`.
 - Exit: on a clean macOS user account and a clean Linux box with Claude Code and Codex already logged
   in, the release binary + `intercom setup` + `test/e2e/local.sh` pass with no manual config edits.
 
-**Stage 5 — Optional MCP (v0.8).** Do not start a step before the previous step's exit passes.
+**Stage 6 — Ask and switch (v0.9).** Do not start a step before the previous step's exit passes.
+- **6a — Spike S10.** These results are recorded in `docs/spikes.md`.
+  - Already shown: a Claude `UserPromptSubmit` hook's `additionalContext` makes Claude print the reply
+    as its answer and clears the input. A blocking hook puts the prompt back. `agy -p --conversation`
+    resumes a conversation.
+  - Also shown: headless `agy` with no mode runs tools freely, and `--mode plan` is read-only, so
+    `default` maps to `--mode plan`.
+  - Still to check (before 6b and 6d):
+    - Does `--mode accept-edits` edit without prompting?
+    - Does Claude's `UserPromptSubmit` receive the typed `/switch …` text?
+    - Does a 900 s hook timeout hold?
+    - Does Codex support `additionalContext`, and does it have custom commands?
+
+  Exit: written up.
+- **6b — The `agy` profile (D31).**
+
+  Exit: unit tests for the spawn and resume commands, id learning, reply parsing and error handling
+  against recorded `agy` output fixtures. A live spawn and resume through the daemon.
+- **6c — `intercom ask` (D29, D30).** Threads, local policy, output and exit codes.
+
+  Exit: unit tests that a first ask spawns and a second resumes the same session, that `--new` starts
+  over, that `deny.cwd` refuses, that the reply is printed without the auto-reply line, and the
+  timeout exit 3. A live ask to each of `claude`, `codex`, `google` and `glm`.
+- **6d — `/switch` (D32).** The session field, `intercom switch`, the hook path, the hook timeout,
+  the Claude slash command and permission rules, the skill section, and Codex as far as S10 allows.
+
+  Exit: unit tests for the hook output (switch set, unset, a `/switch` prompt, a failed ask). A live
+  Claude session in a hidden tmux pane: `/switch codex`, a plain message gets `codex: …` as the
+  answer, a follow-up remembers, and `/switch back` returns to Claude.
+- **6e — Docs.** README and skill.
+
+**Stage 5 — Optional MCP (v0.8, parked).** Do not start a step before the previous step's exit passes.
 - **5a — Spike S9 (Claude and Codex).** Script in `spikes/`, results in `docs/spikes.md`. It checks:
   - **Claude:** with `Bash(intercom agent:*)` allowed, `intercom agent whoami` and `send` run without
     a prompt in an interactive session, under headless `default`, and in a visible `dontAsk` spawn.
@@ -1314,6 +1482,8 @@ and answering with `reply`; ignoring a message id already handled (R6); not send
 ★ = load-bearing.
 
 ## Changelog
+
+- v0.9 (2026-12-08): ask and switch. D29–D32, §8.5, Stage 6.
 
 - v0.8 (2026-12-08): optional MCP. D26–D28, §8.4, Stage 5, O11.
 

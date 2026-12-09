@@ -184,3 +184,25 @@ local paths and account data, preserving the event fields and ordering.
 
 Use these results to select the agent profile capabilities, hook and MCP setup, watch normalization,
 and e2e cases.
+
+## S10 — Ask and switch (2026-12-08)
+
+Claude Code 2.1.339, Antigravity CLI 1.5.26, macOS. Run in a hidden tmux server.
+
+- **Claude `UserPromptSubmit` hook, blocking** (`{"decision":"block","reason":…}` or exit 2 with
+  stderr): the reason is shown under "UserPromptSubmit operation blocked by hook", but Claude puts
+  the user's text back in the input box. Not usable for `/switch`.
+- **Claude `UserPromptSubmit` hook, `additionalContext`**
+  (`{"hookSpecificOutput":{"hookEventName":"UserPromptSubmit","additionalContext":…}}`) telling Claude
+  to print another agent's reply verbatim: Claude answered `⏺ codex: <reply>` in about 1 s, and the
+  input box was cleared. **This is the `/switch` mechanism (D32).**
+- **`agy -p … --output-format json`** returns `conversation_id`, `status`, `response`.
+  `--conversation <id>` resumes: it remembered a number from the first call. An unknown id exits 1
+  with `status: "ERROR"` and an `error` field.
+- **`agy -p` with no mode runs tools freely.** A `touch` request created the file, so headless
+  `agy` defaults to auto mode. **`--mode plan` is read-only:** no file was created, and reading files
+  worked. But a request it may not carry out produced an empty `response`, which intercom treats as
+  no reply. `headless_permission_mode = "default"` therefore maps to `--mode plan`.
+- **Codex:** `~/.codex/prompts` doesn't exist on Codex 0.174 and `codex --help` lists no custom
+  prompts. Codex `additionalContext` support was not tested. Both are checked in 6d before Codex gets
+  `/switch`.
