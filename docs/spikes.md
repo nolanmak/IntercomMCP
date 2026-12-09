@@ -206,3 +206,67 @@ Claude Code 2.1.339, Antigravity CLI 1.5.26, macOS. Run in a hidden tmux server.
 - **Codex:** `~/.codex/prompts` doesn't exist on Codex 0.174 and `codex --help` lists no custom
   prompts. Codex `additionalContext` support was not tested. Both are checked in 6d before Codex gets
   `/switch`.
+
+### Stage 6a follow-up
+
+The local checks exercised the capture hook with synthetic `UserPromptSubmit` input. It saved
+`/switch codex S10` intact, emitted Claude's blocking result, and emitted Codex's
+`additionalContext` with a fresh marker. The installed Codex 0.169.0 binary contains the
+`additionalContext` string, which leaves event-specific support and behavior unverified.
+The live checks below are pending. They require agent sessions that were outside this run's
+service-access constraints.
+
+Run each probe in a disposable workspace and record the CLI version. Use only the synthetic
+prompts below, since the hook saves the prompt verbatim.
+
+1. **Antigravity `accept-edits`.** In a trusted scratch workspace, create `marker.txt` with
+   contents `before`. Run from there with stdin closed:
+
+   ```sh
+   agy -p 'Use the file-editing tool to replace before with after in marker.txt. Reply DONE.' \
+       --mode accept-edits --output-format json </dev/null
+   ```
+
+   Record the exit status, JSON status, and file contents. An on-disk change to `after` with no
+   approval interaction establishes that the edit was allowed. Run the same request with
+   `--mode plan` against a fresh copy for a control. Record workspace trust separately from
+   per-edit approval.
+
+2. **Claude typed command.** In a scratch workspace create `.claude/commands/switch.md` with
+   `Reply with S10 command body. Arguments: $ARGUMENTS`. Launch Claude interactively with
+   `--settings /absolute/path/to/settings.json` and type `/switch codex S10`. Configure the
+   settings as follows, replacing the paths with absolute paths without spaces and creating
+   the output directory first.
+
+   ```json
+   {
+     "hooks": {
+       "UserPromptSubmit": [{
+         "hooks": [{
+           "type": "command",
+           "command": "/repo/spikes/s10_hook.sh claude 0 /scratch/output",
+           "timeout": 900
+         }]
+       }]
+     }
+   }
+   ```
+
+   Compare the captured `claude.*/prompt` with the literal input. Record whether Claude sent
+   the literal command, expanded content, or no event. Submit an ordinary synthetic prompt as
+   a control for hook setup.
+
+3. **Claude timeout.** Use the same setup with an ordinary synthetic prompt. Run once with
+   delay `890` and again with `910`, keeping `timeout` at `900`. Use independent sessions and
+   output directories. The first hook should write `finished` and show its block reason. For the
+   second, record when Claude reports the timeout and whether the hook writes `finished`.
+   Compare elapsed times against the `started` markers.
+
+4. **Codex context and commands.** In a disposable Codex profile, register and trust the
+   `UserPromptSubmit` command hook using the same shape as S3 and the command
+   `/repo/spikes/s10_hook.sh codex 0 /scratch/output`. Submit `Reply with S10 baseline.`.
+   Compare the answer with `codex.*/expected`, whose marker was generated inside the hook and
+   absent from the submitted prompt. For custom commands, try a scratch `prompts/s10-switch.md`
+   under the profile, check slash completion for `/prompts:s10-switch`, and test invocation if
+   listed. Also check whether a skill is exposed only through skill invocation or can register
+   a literal `/switch` command. Record discoverability and actual invocation separately.
