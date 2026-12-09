@@ -45,7 +45,7 @@ func TestCodexBlockIsValidTOMLAlongsideUserConfig(t *testing.T) {
 	user := "model = \"gpt\"\n\n[features]\nhooks = true\n\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"say hi\"\n"
 	_ = os.WriteFile(p, []byte(user), 0o600)
 	for i := 0; i < 2; i++ {
-		if err := installCodex("/opt/intercom"); err != nil {
+		if err := installCodex("/opt/intercom", "mcp"); err != nil {
 			t.Fatal(err)
 		}
 	}
