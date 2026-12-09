@@ -629,7 +629,7 @@ Steps:
      - Claude: `--session-id <id> <D23 flags>`. Plain `claude`, never `ic-claude`: its
        dev-channels warning would block a pane nobody is watching.
      - Codex: `<D23 flags>`.
-     - Gemini: `--session-id <id> <D23 flags> -i` (shape confirmed by S6).
+     - Gemini: `--session-id <id> <D23 flags> -i` (candidate command for S6; live verification pending).
    - Store `tmux_socket`, `tmux_pane` and `tmux_pane_pid` from the `-P` output.
    - If `new-session` fails: fail the message with `spawn_failed` (detail = tmux's error), then the
      session goes `forgotten`.
@@ -1459,8 +1459,8 @@ before the previous step's exit passes.
     - which first-launch dialogs appear in a fresh cwd (workspace trust, bypass confirmation);
     - the time until `SessionStart`.
   - **Exit:** S7 is written up and S6 is written up as pass, fail or not run. An agent that didn't
-    pass keeps its v0.6 output format, gets no `run.*` events, and is refused visible spawn. That
-    doesn't block 4b–4e.
+    pass keeps its v0.6 output format, gets no stream-derived run events, and is refused visible
+    spawn. Stages 4b–4e can proceed.
 - **4b — Streaming headless runs and the protocol change.** D20 for each agent that passed.
   `protocol/schema.json` `Spawn` gains `gemini` and `opencode` in the `agent` enum, and an optional
   `visible` boolean (absent = false; no valid fixture contains `"visible": false`). Go

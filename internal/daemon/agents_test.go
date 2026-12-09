@@ -62,6 +62,26 @@ func TestHeadlessCommands(t *testing.T) {
 	}
 }
 
+func TestGeminiHeadlessJSONFallback(t *testing.T) {
+	for _, spawn := range []bool{false, true} {
+		h, err := headlessCommand(&Session{SessionID: "gem-1", Agent: "gemini"}, spawn, nil, "hello")
+		if err != nil {
+			t.Fatal(err)
+		}
+		sessionFlag := "--resume"
+		if spawn {
+			sessionFlag = "--session-id"
+		}
+		want := "-p hello -o json " + sessionFlag + " gem-1"
+		if got := strings.Join(h.cmd.Args[1:], " "); got != want {
+			t.Errorf("Gemini arguments = %q, want %q", got, want)
+		}
+		if got := h.result([]byte(`{"response":"done"}`)); got != "done" {
+			t.Errorf("Gemini reply = %q, want done", got)
+		}
+	}
+}
+
 // Gemini fires BeforeAgent again for a stop-hook continuation, so the
 // hand-over must not count as the turn start (else the repeat ends the turn).
 func TestGeminiStopHookDelivery(t *testing.T) {
