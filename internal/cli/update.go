@@ -79,6 +79,7 @@ func cmdUpdate(args []string) int {
 	switch {
 	case res.Updated:
 		fmt.Printf("updated intercom %s -> %s (%s)\n", Version, res.Latest, exe)
+		refreshSetup(exe)
 		restartDaemon()
 	case res.Available:
 		fmt.Printf("update available: %s -> %s\n", Version, res.Latest)
@@ -86,6 +87,18 @@ func cmdUpdate(args []string) int {
 		fmt.Printf("intercom %s is up to date (latest %s)\n", Version, res.Latest)
 	}
 	return 0
+}
+
+// postUpdateSetupArgs re-runs setup with the new binary. --local skips sign-in
+// (a signed-in machine stays signed in); every step is idempotent.
+func postUpdateSetupArgs() []string { return []string{"setup", "--local"} }
+
+func refreshSetup(exe string) {
+	out, err := exec.Command(exe, postUpdateSetupArgs()...).CombinedOutput()
+	if err != nil {
+		fmt.Fprintf(os.Stderr, "update: setup refresh: %v\n", err)
+	}
+	fmt.Print(string(out))
 }
 
 func restartDaemon() {

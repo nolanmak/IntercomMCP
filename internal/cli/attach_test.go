@@ -54,3 +54,11 @@ func TestAutoUpdateCommand(t *testing.T) {
 		t.Fatal("on by default and after `on`")
 	}
 }
+
+// After installing a release, update refreshes setup so new settings (like
+// /switch) reach every machine, without signing in.
+func TestPostUpdateSetupArgs(t *testing.T) {
+	if got := postUpdateSetupArgs(); len(got) != 2 || got[0] != "setup" || got[1] != "--local" {
+		t.Fatalf("%v", got)
+	}
+}
