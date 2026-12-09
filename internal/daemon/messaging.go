@@ -31,8 +31,10 @@ func (d *Daemon) handleSend(req sockapi.Request) *sockapi.Response {
 	out := &Msg{ID: env.ID, Dir: "out", Kind: env.Kind, Env: *env, Status: protocol.StCreated,
 		Party: env.From.SessionID, Thread: env.Thread, WantReply: env.WantReply, Wait: req.Wait,
 		Expires: env.Expiry().Unix()}
+	sent := sockapi.WatchEvent{Kind: "msg.sent", MsgID: env.ID, Thread: env.Thread, Peer: env.To.FullAddress(), Text: env.Body}
 	if toLocal {
 		_ = d.st.putMsg(out)
+		d.emitParty(out.Party, sent)
 		f := d.acceptInbound(env, false)
 		if f != nil {
 			d.setOutStatus(env.ID, protocol.StFailed, f, "")
@@ -42,6 +44,7 @@ func (d *Daemon) handleSend(req sockapi.Request) *sockapi.Response {
 	} else {
 		out.ViaHub = true
 		_ = d.st.putMsg(out)
+		d.emitParty(out.Party, sent)
 		d.flushOutbox()
 	}
 	d.mu.Unlock()
@@ -109,6 +112,9 @@ func (d *Daemon) buildPrompt(sender *Session, req sockapi.Request) (*protocol.En
 		}
 		if f := d.checkLogin(login); f != nil {
 			return nil, false, f
+		}
+		if req.Spawn.Visible && machine != "" && machine != d.cfg.Machine {
+			return nil, false, &protocol.Failure{Reason: protocol.RejectedByPolicy, Detail: "visible spawn is same-device only"}
 		}
 		if _, ok := agents[req.Spawn.Agent]; !ok {
 			return nil, false, &protocol.Failure{Reason: "bad_request", Detail: "spawn agent must be one of " + strings.Join(AgentNames(), ", ")}
@@ -178,6 +184,14 @@ func (d *Daemon) acceptInbound(env *protocol.Envelope, viaHub bool) *protocol.Fa
 	}
 	pol := d.pol.Get()
 	var se *Session
+	if env.Spawn != nil && env.Spawn.Model != "" {
+		if f := checkModel(env.Spawn); f != nil {
+			return f
+		}
+	}
+	if env.Spawn != nil && env.Spawn.Visible {
+		return d.acceptVisible(env, viaHub)
+	}
 	if env.Spawn != nil {
 		cwd, err := pol.CheckSpawn(env.Spawn.Cwd)
 		if err != nil {
@@ -195,7 +209,9 @@ func (d *Daemon) acceptInbound(env *protocol.Envelope, viaHub bool) *protocol.Fa
 		}
 		se = d.register(env.Spawn.Agent, id, cwd, "spawned")
 		se.State = StateDormant
+		se.Model = env.Spawn.Model
 		_ = d.st.saveSession(se)
+		d.emitFor(se, sockapi.WatchEvent{Kind: "session.spawned", MsgID: env.ID, Thread: env.Thread, Peer: env.From.FullAddress(), Detail: "headless"})
 	} else {
 		var why string
 		se, why = d.resolveLocal(env.To.SessionID, env.To.Session)
@@ -286,8 +302,10 @@ func (d *Daemon) deliverAll() {
 			// A closed Codex TUI often leaves its thread loaded in Codex's
 			// app-server, which then owns it (headless resume fails with
 			// "already has an active writer"); codex queue reaches it there.
-			if profile(se.Agent).queue && m.Env.Spawn == nil && !strings.HasPrefix(se.SessionID, "pending-") {
-				if err := d.runQueue(se, protocol.Wrap(&m.Env)); err == nil {
+			// Only for sessions that ran interactively: a headless-only thread isn't
+			// loaded in an app-server, and codex queue would accept it and never run it.
+			if profile(se.Agent).queue && m.Env.Spawn == nil && !strings.HasPrefix(se.SessionID, "pending-") && se.Origin != "spawned" {
+				if err := d.runQueue(se, d.wrapFor(se.Agent, &m.Env)); err == nil {
 					se.State = StateIdle
 					d.handOver(se, m, false)
 					continue
@@ -303,12 +321,13 @@ func (d *Daemon) deliverAll() {
 			d.handOver(se, m, true)
 			se.State = StateRunningHeadless
 			_ = d.st.saveSession(se)
+			d.runStarted(se, m)
 			continue
 		}
 		// idle live session: push adapters in order (§7.3).
-		text := protocol.Wrap(&m.Env)
+		text := d.wrapFor(se.Agent, &m.Env)
 		switch {
-		case d.subs[se.AgentPID] != nil && d.subs[se.AgentPID].channel:
+		case d.subs[se.AgentPID] != nil && d.subs[se.AgentPID].channel && d.interfaceFor(se.Agent) != "cli":
 			sub := d.subs[se.AgentPID]
 			m.ReservedUntil = d.now().Unix() + 10
 			_ = d.st.putMsg(m)
@@ -361,6 +380,7 @@ func (d *Daemon) handOver(se *Session, m *Msg, turnStarted bool) {
 	_ = d.st.putMsg(m)
 	_ = d.st.saveSession(se)
 	if m.Kind == protocol.KindPrompt {
+		d.emitFor(se, sockapi.WatchEvent{Kind: "msg.received", MsgID: m.ID, Thread: m.Thread, Peer: m.Env.From.FullAddress(), Text: m.Env.Body})
 		d.reportStatus(&m.Env, protocol.StDelivered, nil, "")
 	} else if out := d.st.getMsg(m.Env.InReplyTo, "out"); out != nil {
 		// A reply delivered into its sender session: nothing to report.
@@ -410,6 +430,7 @@ func (d *Daemon) failIn(m *Msg, reason, detail string) {
 	m.Status, m.FailReason, m.FailDetail = protocol.StFailed, reason, detail
 	_ = d.st.putMsg(m)
 	if m.Kind == protocol.KindPrompt {
+		d.emitParty(m.Party, sockapi.WatchEvent{Kind: "msg.failed", MsgID: m.ID, Thread: m.Thread, Peer: m.Env.From.FullAddress(), Detail: reason})
 		d.reportStatus(&m.Env, protocol.StFailed, &protocol.Failure{Reason: reason, Detail: detail}, "")
 	}
 }
@@ -418,6 +439,7 @@ func (d *Daemon) expireIn(m *Msg) {
 	m.Status = protocol.StExpired
 	_ = d.st.putMsg(m)
 	if m.Kind == protocol.KindPrompt {
+		d.emitParty(m.Party, sockapi.WatchEvent{Kind: "msg.failed", MsgID: m.ID, Thread: m.Thread, Peer: m.Env.From.FullAddress(), Detail: "expired"})
 		d.reportStatus(&m.Env, protocol.StExpired, nil, "")
 	}
 }
@@ -463,6 +485,7 @@ func (d *Daemon) sendReply(se *Session, m *Msg, text string, explicit bool) {
 		WantReply: false, TTLS: protocol.DefaultTTL, CreatedAt: protocol.Now(), Body: text}
 	m.Status, m.RepliedExplicit = protocol.StReplied, explicit
 	_ = d.st.putMsg(m)
+	d.emitFor(se, sockapi.WatchEvent{Kind: "reply.sent", MsgID: m.ID, Thread: m.Thread, Peer: m.Env.From.FullAddress(), Text: text})
 	if env.To.Machine == d.cfg.Machine && (env.To.UserID == d.cfg.UserID || !m.ViaHub) {
 		d.replyArrived(env)
 		return
@@ -486,14 +509,15 @@ func (d *Daemon) replyArrived(env *protocol.Envelope) {
 	}
 	out.Status, out.Reply = protocol.StReplied, env.Body
 	_ = d.st.putMsg(out)
+	d.emitParty(out.Party, sockapi.WatchEvent{Kind: "reply.received", MsgID: out.ID, Thread: out.Thread, Peer: env.From.FullAddress(), Text: env.Body})
 	d.notify(out.ID)
 	// Deliver into the original sender session if it is live and nobody collects it (table in §7.5).
 	se := d.sessions[out.Party]
 	if se == nil || out.Party == CLISessionID || !se.live() {
 		return
 	}
-	if d.blockedOn(out.ID) {
-		return
+	if d.blockedOn(out.ID) || d.st.isAsk(out.ID) {
+		return // ask replies are kept for status/await only (§8.5)
 	}
 	in := &Msg{ID: env.ID, Dir: "in", Kind: protocol.KindReply, Env: *env, Status: protocol.StAtDevice, Party: se.SessionID,
 		Thread: env.Thread, NotBefore: d.now().Add(replyGrace).Unix(), Expires: env.Expiry().Unix()}
@@ -533,6 +557,12 @@ func (d *Daemon) setOutStatus(id, status string, f *protocol.Failure, spawned st
 		out.FailReason, out.FailDetail = f.Reason, f.Detail
 	}
 	_ = d.st.putMsg(out)
+	switch status {
+	case protocol.StFailed:
+		d.emitParty(out.Party, sockapi.WatchEvent{Kind: "msg.failed", MsgID: id, Thread: out.Thread, Peer: out.Env.To.FullAddress(), Detail: out.FailReason})
+	case protocol.StExpired:
+		d.emitParty(out.Party, sockapi.WatchEvent{Kind: "msg.failed", MsgID: id, Thread: out.Thread, Peer: out.Env.To.FullAddress(), Detail: "expired"})
+	}
 	d.notify(id)
 }
 
@@ -563,6 +593,9 @@ func (d *Daemon) view(id string) *sockapi.MessageView {
 		Reply: out.Reply, SpawnedAddress: out.Spawned, To: out.Env.To.FullAddress()}
 	if out.FailReason != "" {
 		v.Failure = &protocol.Failure{Reason: out.FailReason, Detail: out.FailDetail}
+	}
+	if sp := out.Env.Spawn; sp != nil && sp.Visible && out.Spawned != "" && v.Failure == nil {
+		v.Attach = "intercom attach " + out.Spawned[strings.LastIndex(out.Spawned, "/")+1:]
 	}
 	return v
 }
@@ -605,7 +638,7 @@ func (d *Daemon) handleAwait(req sockapi.Request) *sockapi.Response {
 		return errResp("no_message", "unknown message id")
 	}
 	d.waitTerminal(req.ID, clampWait(req.WaitS))
-	return d.viewResp(req.ID)
+	return d.viewWithActivity(req.ID)
 }
 
 func (d *Daemon) handleStatus(req sockapi.Request) *sockapi.Response { return d.viewResp(req.ID) }
@@ -637,6 +670,12 @@ func (d *Daemon) handlePeek(req sockapi.Request) *sockapi.Response {
 func (d *Daemon) maintain() {
 	pol := d.pol.Get()
 	now := d.now()
+	for _, se := range d.sessions {
+		if se.State == StateStarting && now.Unix() >= se.SpawnDeadline {
+			d.logf("visible spawn %s did not register by its deadline", se.Name)
+			d.expireStarting(se)
+		}
+	}
 	for _, se := range d.sessions {
 		if se.InFlight != "" && se.live() && se.InFlightSince > 0 &&
 			now.Sub(time.Unix(se.InFlightSince, 0)) > pol.TurnTimeoutD() {

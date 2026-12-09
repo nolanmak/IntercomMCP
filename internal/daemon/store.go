@@ -41,7 +41,20 @@ CREATE TABLE IF NOT EXISTS messages (
 );
 CREATE INDEX IF NOT EXISTS messages_party ON messages(dir, party, status);
 CREATE TABLE IF NOT EXISTS hub_status_seen (id TEXT PRIMARY KEY, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS threads (
+  caller TEXT NOT NULL, target TEXT NOT NULL, cwd TEXT NOT NULL,
+  session_id TEXT NOT NULL, created INTEGER NOT NULL, last_used INTEGER NOT NULL,
+  PRIMARY KEY (caller, target, cwd)
+);
+CREATE TABLE IF NOT EXISTS asks (id TEXT PRIMARY KEY, created INTEGER NOT NULL);
 `
+
+// migrations add columns to tables created by older versions (errors ignored:
+// the column already exists).
+var migrations = []string{
+	`ALTER TABLE threads ADD COLUMN history_off INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE asks ADD COLUMN mode TEXT NOT NULL DEFAULT ''`,
+}
 
 // Msg is one row of the messages table.
 type Msg struct {
@@ -79,6 +92,9 @@ func openStore(path string) (*store, error) {
 	db.SetMaxOpenConns(1)
 	if _, err := db.Exec(schema); err != nil {
 		return nil, err
+	}
+	for _, m := range migrations {
+		_, _ = db.Exec(m)
 	}
 	return &store{db: db}, nil
 }
@@ -189,4 +205,65 @@ func (s *store) count(where string, args ...any) int {
 func (s *store) purge(before int64) {
 	_, _ = s.db.Exec(`DELETE FROM messages WHERE updated < ?`, before)
 	_, _ = s.db.Exec(`DELETE FROM hub_status_seen WHERE created < ?`, before)
+	_, _ = s.db.Exec(`DELETE FROM threads WHERE last_used < ?`, before)
+	_, _ = s.db.Exec(`DELETE FROM asks WHERE created < ?`, before)
+}
+
+// threadSession returns the session of an ask thread, or "".
+func (s *store) threadSession(caller, target, cwd string) string {
+	var id string
+	_ = s.db.QueryRow(`SELECT session_id FROM threads WHERE caller=? AND target=? AND cwd=?`, caller, target, cwd).Scan(&id)
+	return id
+}
+
+func (s *store) putThread(caller, target, cwd, sessionID string, now int64) {
+	_, _ = s.db.Exec(`INSERT INTO threads(caller,target,cwd,session_id,created,last_used) VALUES(?,?,?,?,?,?)
+	  ON CONFLICT(caller,target,cwd) DO UPDATE SET session_id=excluded.session_id, last_used=excluded.last_used`,
+		caller, target, cwd, sessionID, now, now)
+}
+
+func (s *store) touchThread(caller, target, cwd string, now int64) {
+	_, _ = s.db.Exec(`UPDATE threads SET last_used=? WHERE caller=? AND target=? AND cwd=?`, now, caller, target, cwd)
+}
+
+func (s *store) dropThread(caller, target, cwd string) {
+	_, _ = s.db.Exec(`DELETE FROM threads WHERE caller=? AND target=? AND cwd=?`, caller, target, cwd)
+}
+
+func (s *store) dropThreadsFor(sessionID string) {
+	_, _ = s.db.Exec(`DELETE FROM threads WHERE session_id=?`, sessionID)
+}
+
+func (s *store) rekeyThreads(oldID, newID string) {
+	_, _ = s.db.Exec(`UPDATE threads SET session_id=? WHERE session_id=?`, newID, oldID)
+}
+
+func (s *store) markAsk(id string, now int64) {
+	_, _ = s.db.Exec(`INSERT OR IGNORE INTO asks(id, created) VALUES(?,?)`, id, now)
+}
+
+func (s *store) setAskMode(id, mode string) {
+	_, _ = s.db.Exec(`UPDATE asks SET mode=? WHERE id=?`, mode, id)
+}
+
+func (s *store) askMode(id string) string {
+	var m string
+	_ = s.db.QueryRow(`SELECT mode FROM asks WHERE id=?`, id).Scan(&m)
+	return m
+}
+
+func (s *store) historyOff(caller, target, cwd string) int64 {
+	var n int64
+	_ = s.db.QueryRow(`SELECT history_off FROM threads WHERE caller=? AND target=? AND cwd=?`, caller, target, cwd).Scan(&n)
+	return n
+}
+
+func (s *store) setHistoryOff(caller, target, cwd string, off int64) {
+	_, _ = s.db.Exec(`UPDATE threads SET history_off=? WHERE caller=? AND target=? AND cwd=?`, off, caller, target, cwd)
+}
+
+func (s *store) isAsk(id string) bool {
+	var n int
+	_ = s.db.QueryRow(`SELECT COUNT(*) FROM asks WHERE id=?`, id).Scan(&n)
+	return n > 0
 }

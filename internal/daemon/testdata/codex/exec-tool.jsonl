@@ -1,0 +1,7 @@
+{"type":"thread.started","thread_id":"01a25710-ae88-77a0-a519-a7863878dfe2"}
+{"type":"turn.started"}
+{"type":"item.completed","item":{"id":"item_0","type":"agent_message","text":"I’ll run the command."}}
+{"type":"item.started","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc 'echo FIXTURE-ECHO'","aggregated_output":"","exit_code":null,"status":"in_progress"}}
+{"type":"item.completed","item":{"id":"item_1","type":"command_execution","command":"/bin/zsh -lc 'echo FIXTURE-ECHO'","aggregated_output":"FIXTURE-ECHO\n","exit_code":0,"status":"completed"}}
+{"type":"item.completed","item":{"id":"item_2","type":"agent_message","text":"CODEX-DONE"}}
+{"type":"turn.completed","usage":{"input_tokens":40245,"cached_input_tokens":27392,"cache_write_input_tokens":0,"output_tokens":51,"reasoning_output_tokens":0}}

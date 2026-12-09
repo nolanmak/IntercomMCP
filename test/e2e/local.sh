@@ -7,9 +7,12 @@
 # and CODEX_HOME under $E2E; never edits ~/.claude or ~/.codex.
 #
 # Real model calls: each case asks the receiver to echo a random nonce.
+# Set CLAUDE_INTERFACE=mcp to exercise the channel and MCP path instead.
 set -eu
 : "${IC:=$(command -v intercom)}"
 : "${E2E:=/tmp/intercom-e2e}"
+: "${CLAUDE_INTERFACE:=cli}"
+case "$CLAUDE_INTERFACE" in cli|mcp) ;; *) exit 2 ;; esac
 export IC E2E
 HERE=$(cd "$(dirname "$0")" && pwd)
 S=intercom-e2e
@@ -35,15 +38,47 @@ pkill -f "$(cd /tmp && pwd -P)/intercom-e2e/codex/packages" 2>/dev/null || true
 sleep 1
 rm -rf "$E2E"
 sh "$HERE/env.sh"
-tmux kill-session -t $S 2>/dev/null || true
+
+# Codex CLI stays disabled while S9 has no passing socket-access results.
+rc=0
+refusal=$(CODEX_HOME="$E2E/codex" icx interface cli codex 2>&1) || rc=$?
+if [ "$rc" -eq 2 ] && printf '%s\n' "$refusal" | grep -q S9; then
+	ok "Codex CLI interface refused with S9 reason"
+else
+	bad "Codex CLI interface refusal: exit $rc ($refusal)"
+fi
+
+claude_settings="$E2E/claude/settings.json"
+claude_mcp="--mcp-config $E2E/claude/mcp.json --dangerously-load-development-channels server:intercom"
+agent_path="$PATH"
+if [ "$CLAUDE_INTERFACE" = cli ]; then
+	# Exercise the switch against isolated settings. There is no registration
+	# in this fixture, and the stub keeps the real Claude user scope untouched.
+	claude_home="$E2E/cli-home"
+	mkdir -p "$claude_home/.claude" "$claude_home/stub"
+	cp "$claude_settings" "$claude_home/.claude/settings.json"
+	cat > "$claude_home/stub/claude" <<'SH'
+#!/bin/sh
+[ "$*" = 'mcp remove --scope user intercom' ]
+SH
+	chmod +x "$claude_home/stub/claude"
+	HOME="$claude_home" PATH="$claude_home/stub:$PATH" icx interface cli claude
+	claude_settings="$claude_home/.claude/settings.json"
+	printf '{"mcpServers":{}}\n' > "$E2E/claude/empty-mcp.json"
+	claude_mcp="--strict-mcp-config --mcp-config $E2E/claude/empty-mcp.json"
+	agent_path="$claude_home/.local/bin:$PATH"
+fi
+tmux kill-session -t "=$S" 2>/dev/null || true
 tmux new-session -d -s $S -n daemon "INTERCOM_HOME=$E2E/home $IC daemon 2>&1 | tee $E2E/daemon.log"
 sleep 1
 
-# Claude in alpha, with intercom's hooks, MCP server and channel.
+# Claude in alpha, with intercom hooks and the selected interface.
 tmux new-window -t $S -n claude -c "$E2E/work/alpha" \
-	"INTERCOM_HOME=$E2E/home claude --settings $E2E/claude/settings.json --mcp-config $E2E/claude/mcp.json --dangerously-load-development-channels server:intercom; sleep 3600"
+	"PATH='$agent_path' INTERCOM_HOME=$E2E/home claude --settings $claude_settings $claude_mcp; sleep 3600"
 waitfor claude "trust this folder" 20 && { tmux send-keys -t $S:claude Down Enter; sleep 3; }
-waitfor claude "local development" 20 && tmux send-keys -t $S:claude Enter
+if [ "$CLAUDE_INTERFACE" = mcp ]; then
+	waitfor claude "local development" 20 && tmux send-keys -t $S:claude Enter
+fi
 # Codex in bravo, with intercom's hooks and MCP server.
 tmux new-window -t $S -n codex -c "$E2E/work/bravo" "CODEX_HOME=$E2E/codex INTERCOM_HOME=$E2E/home codex; sleep 3600"
 waitfor codex "Hooks need review" 40 && { tmux send-keys -t $S:codex 2; sleep 0.5; tmux send-keys -t $S:codex Enter; }
@@ -58,15 +93,19 @@ icx sessions
 n=$(nonce CX); r=$(icx send bravo "Reply with exactly $n and nothing else." --wait --timeout 3m || true)
 echo "$r" | grep -q "$n" && ok "cli -> codex ($n)" || bad "cli -> codex: $r"
 
-# 2. CLI -> Claude (claude-channel adapter) with wait.
+# 2. CLI -> Claude (tmux in CLI mode, channel in MCP mode) with wait.
 n=$(nonce CC); r=$(icx send alpha "Reply with exactly $n and nothing else." --wait --timeout 3m || true)
 echo "$r" | grep -q "$n" && ok "cli -> claude ($n)" || bad "cli -> claude: $r"
 
-# 3. Claude -> Codex through the MCP send tool.
+# 3. Claude -> Codex through the selected agent interface.
 n=$(nonce AB)
-tmux send-keys -t $S:claude -l "Use the intercom send tool to send session bravo the prompt 'Reply with exactly $n'. Then repeat exactly what came back."
+case "$CLAUDE_INTERFACE" in
+	cli) prompt="Run intercom agent send bravo 'Reply with exactly $n' --agent claude --wait-s 120 using Bash with timeout 150000. Then repeat exactly what came back." ;;
+	mcp) prompt="Use the intercom send tool to send session bravo the prompt 'Reply with exactly $n'. Then repeat exactly what came back." ;;
+esac
+tmux send-keys -t $S:claude -l "$prompt"
 sleep 0.5; tmux send-keys -t $S:claude Enter
-logwait "event claude Stop session=alpha .*$n" 180 && ok "claude -> codex via MCP ($n)" || bad "claude -> codex via MCP"
+logwait "event claude Stop session=alpha .*$n" 180 && ok "claude -> codex via $CLAUDE_INTERFACE ($n)" || bad "claude -> codex via $CLAUDE_INTERFACE"
 
 # 4. Codex -> Claude through the MCP send tool (first call needs approval).
 sleep 5; n=$(nonce BA)
@@ -95,10 +134,28 @@ printf 'spawn_roots = ["%s"]\n' "$(cd "$E2E/work" && pwd -P)" > "$E2E/home/polic
 n=$(nonce SP); r=$(icx send --spawn-agent claude --spawn-cwd "$E2E/work/spawned" "Reply with exactly $n and nothing else." --wait --timeout 5m || true)
 echo "$r" | grep -q "$n" && ok "spawn ($n)" || bad "spawn: $r"
 
+# 7b. Watch: a headless Claude spawn's events arrive in the §7.12 order.
+icx watch --json --no-backfill > "$E2E/watch.jsonl" 2>/dev/null &
+wpid=$!; sleep 1
+n=$(nonce WA); r=$(icx send --spawn-agent claude --spawn-cwd "$E2E/work/spawned" "Reply with exactly $n and nothing else." --wait --timeout 5m || true)
+sleep 1; kill $wpid 2>/dev/null || true
+order=$(python3 - "$E2E/watch.jsonl" <<'PY'
+import json,sys
+evs=[json.loads(l) for l in open(sys.argv[1]) if l.strip()]
+mid=next((e["msg_id"] for e in evs if e.get("kind")=="msg.sent"),None)
+ks=[]
+for e in evs:
+    if e.get("msg_id")==mid and e["kind"] not in ks: ks.append(e["kind"])
+print(",".join(k for k in ks if not k.startswith("run.") or k in ("run.started","run.ended")))
+PY
+)
+want="msg.sent,session.spawned,msg.received,run.started,run.ended,reply.sent,reply.received"
+[ "$order" = "$want" ] && ok "watch event order ($n)" || bad "watch order: $order"
+
 # 8. Daemon restart keeps sessions.
 tmux respawn-window -k -t $S:daemon "INTERCOM_HOME=$E2E/home $IC daemon 2>&1 | tee -a $E2E/daemon.log"; sleep 2
 icx sessions | grep -q alpha && ok "sessions survive daemon restart" || bad "sessions after restart"
 
 echo "== $pass passed, $fail failed"
-[ "${KEEP:-0}" = 1 ] || { tmux kill-session -t $S; pkill -f "$E2E/codex/packages" 2>/dev/null || true; }
+[ "${KEEP:-0}" = 1 ] || { tmux kill-session -t "=$S"; pkill -f "$E2E/codex/packages" 2>/dev/null || true; }
 [ $fail -eq 0 ]

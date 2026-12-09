@@ -1,16 +1,19 @@
 # IntercomMCP
 
-Let Claude Code, Codex, Gemini CLI and OpenCode sessions send prompts to each other — across terminals and machines — and wait for the answer.
+Let your AI coding agents (Claude Code, Codex, Gemini CLI, OpenCode and Google's Antigravity CLI) hand each other work across terminals and machines, review each other's code, and watch all of it in one place.
 
 ```sh
 intercom send legion/api "rebase onto main, run the tests, tell me what failed" --wait
 ```
 
-Inside an agent session, the same thing is an MCP tool call: `send {to: "legion/api", prompt: "…"}`.
+Inside an agent session with the MCP interface, the same thing is a tool call: `send {to: "legion/api", prompt: "…"}`. Ask Claude to "have a codex and a claude session review my diff in parallel" and it fans the request out and merges the answers.
 
 - **One Go binary per machine**: a background daemon, a CLI, agent hooks and a stdio MCP server.
 - **A small hub** (Cloudflare Worker + Durable Objects) that every machine dials out to, so it works across NATs with no inbound ports or VPN. Same-machine messages never touch it.
-- **Reaches sessions you're watching** (the message arrives between turns, or immediately in an idle Claude session) **and closed ones** (resumed headless, read-only by default).
+- **Reaches sessions you're watching** (the message arrives between turns, or immediately in an idle Claude session) **and closed ones** (resumed headless, read-only by default), and **starts new ones** on any of your machines.
+- **`intercom watch`**: one live, color-coded view of what the agents on a machine are doing: messages, replies, and each headless run's text and tool calls as they stream. Run it in a Ghostty split, VS Code's terminal, or any terminal.
+- **Visible spawns**: start an agent in tmux instead of headless, and `intercom attach` to watch it or take over.
+- **Keeps itself up to date**: every merge to `main` is released, and each machine installs it within 10 minutes (on by default; `intercom auto-update off`).
 
 The design is specified in [`docs/spec.md`](docs/spec.md); spike results that shaped it are in [`docs/spikes.md`](docs/spikes.md).
 
@@ -36,7 +39,15 @@ intercom setup --local  # same, single machine, no hub
 intercom doctor         # check everything
 ```
 
+**Auto-update.** `setup` also installs a job (a LaunchAgent on macOS, a systemd timer on Linux) that runs `intercom update` every 10 minutes: when a newer GitHub release exists it downloads the build for this machine, checks it against the release's `checksums.txt`, replaces the binary and restarts the daemon. Every merge to `main` that changes code is released automatically, so all your machines follow `main` within about 10 minutes. It is **on by default**: `intercom auto-update off` turns it off (the job then does nothing), `intercom auto-update on` turns it back on, and `intercom auto-update` shows the setting. `intercom update` always works by hand; `intercom update --check` shows what it would do. `setup --no-auto-update` turns it off from the start. The checksum guards against a corrupted download, not a malicious release: anyone who can merge to `main` can ship code to every machine running it.
+
 `setup` edits `~/.claude/settings.json` and `~/.codex/config.toml` (backups are written next to them as `*.intercom-backup`) and registers the MCP server with `claude mcp add --scope user`.
+
+Claude uses MCP by default. After the agent CLI commands are installed, switch with
+`intercom interface cli claude` and restart Claude with `claude`. CLI mode receives through the
+stop hook or tmux, so idle channel push is off. Switch back with `intercom interface mcp claude`
+and restart with `ic-claude`. Plain `setup` uses the saved selection, and `setup --interface`
+sets it for the agents being configured. Codex CLI mode is gated on S9's socket and skill checks.
 
 Two one-time steps it can't do for you:
 
@@ -51,7 +62,20 @@ Two one-time steps it can't do for you:
 | receive while idle | with `ic-claude` | ✓ | in tmux | ✓ |
 | receive at turn end | ✓ | ✓ | ✓ | ✓ |
 | reach closed sessions | ✓ | ✓ | ✓ | ✓ |
-| tested live | ✓ | ✓ | not yet (needs a Google login) | ✓ |
+| tested live | ✓ | ✓ | no: Gemini CLI no longer serves personal Google accounts (use an API key or a Standard/Enterprise licence) | ✓ |
+| `watch` shows headless run steps | ✓ | ✓ | not yet | not yet |
+| visible spawn (`--visible`) | ✓ | ✓ | not yet | — |
+
+**Google's Antigravity CLI (`agy`)** can **send** through the intercom MCP tools today: run `agy mcp add intercom "$(command -v intercom)" mcp`. Receiving messages in `agy` sessions (hooks, resume, watch) is tracked in [#45](https://github.com/nolanmak/IntercomMCP/issues/45). Gemini CLI no longer serves personal Google accounts, so for those `agy` is the Google agent to use.
+
+## MCP and CLI interfaces
+
+- **`mcp`** is the interface installed by `intercom setup`. Agents call tools such as `list_sessions`, `send` and `reply` through the intercom MCP server. Claude Code uses that server's channel for instant delivery into idle sessions started with `ic-claude`.
+- **`cli`** uses shell commands such as `intercom sessions` and `intercom send … --wait`. Claude Code, Codex, Gemini CLI, OpenCode and Antigravity CLI can run these commands if their shell tool can execute `intercom` on `PATH`. Shell access lets an agent send messages. Receiving messages in that agent's own session still depends on its delivery integration.
+
+You can use the CLI commands directly from an agent session or a terminal today. To use them without MCP, disable the `intercom` MCP server in the agent's configuration and start a fresh session. In Claude Code, start with plain `claude`. Without the MCP channel, `ic-claude` is unavailable for instant idle delivery. An idle Claude session can pick up a queued message at the end of its next turn, or receive it through the tmux adapter when available.
+
+To return to MCP tools, re-enable the `intercom` server and start a fresh session. If you removed the registration, rerun `intercom setup` (or use the `agy mcp add` command above for Antigravity CLI). Start Claude with `ic-claude` to restore channel delivery. A managed switch between `mcp` and `cli` modes is tracked in [#55](https://github.com/nolanmak/IntercomMCP/issues/55).
 
 ## Use
 
@@ -66,9 +90,17 @@ intercom name reviewer                  # rename the current session
 
 A session's address is its folder name (`~/code/api` → `api`), `machine/name` for another machine, and `login/machine/name` in full.
 
-Agents get the tools `list_sessions`, `send`, `await`, `reply`, `peek_inbox`, `set_name` and `whoami`, plus a skill explaining how to use them. A message arrives in the receiving session as an `<intercom-message>` block; the agent answers with `reply`, or its final message is sent back automatically.
+With MCP enabled, agents get the tools `list_sessions`, `send`, `await`, `reply`, `peek_inbox`, `set_name` and `whoami`, plus a skill explaining how to use them. A message arrives in the receiving session as an `<intercom-message>` block; the agent answers with `reply`, or its final message is sent back automatically.
 
-**Closed sessions and new ones.** Messaging a session that has ended resumes it headless to answer. `send --spawn-agent claude --spawn-cwd ~/code/api "…"` starts a fresh headless session, if the target machine's policy allows that folder.
+**Closed sessions and new ones.** Messaging a session that has ended resumes it headless to answer. `send --spawn-agent claude --spawn-cwd ~/code/api "…"` starts a fresh headless session, if the target machine's policy allows that folder. **Set `spawn_roots` in the policy first: by default no spawn works.**
+
+**Talk to any agent from your session.** In Claude Code, type `/switch codex` (or `google`, `glm`, `claude`): from then on, everything you type goes to that agent and its reply shows up as the answer, `codex: …`, until `/switch back`. `/switch google <message>` sends just one message. Or just ask in plain words ("ask codex to review this", "what does google think?") and the agent runs `intercom ask` for you. From any shell: `intercom ask <claude|codex|google|glm> "<prompt>"` prints the answer. With `/switch`, the agent gets this session's whole conversation (and what happened since its last turn on every later message), runs in the same folder with the session's own permission mode, and its commands show up before its answer, so you can switch mid-task and just type `continue`. Each session keeps one conversation per agent, so follow-ups remember; `--new` starts over. Google is the Antigravity CLI (`agy`, read-only by default), GLM is GLM 5.3 Uncensored. In Codex sessions `/switch` isn't available yet; `intercom ask` works.
+
+**Other models.** `--spawn-model glm` (or `spawn: {…, model: "glm"}`) runs a Codex or Claude spawn on GLM 5.3 Uncensored via Experiential Labs. It needs `EXPLABS_API_KEY` in the environment or in `~/.config/explabs/.env` on the machine that runs it. intercom keeps its own permission mode for these sessions, unlike the `glm` launcher, which turns all permission checks off.
+
+**Watch everything in one place.** `intercom watch` is a live, color-coded view of this machine's agents: messages sent and received, replies, and each headless run's text and tool calls as they stream. Run it in a Ghostty split, a VS Code terminal, or any other terminal; `--session`, `--thread` and `--json` narrow or script it.
+
+**Visible spawns.** `send --spawn-agent codex --spawn-cwd ~/code/api --visible "review the last commit"` (or `spawn: {…, visible: true}` from an agent) starts the agent interactively in a tmux session on this machine. `intercom attach <name>` opens it from any terminal, to watch or take over. Visible sessions run with permission flags that never prompt (`default` denies what it would have asked about; Claude has no non-prompting `edits` mode, so that's refused), are capped by `max_visible` (default 4), and their tmux session is killed when the agent exits or you `intercom forget` it. Claude shows a trust dialog in a folder it hasn't seen: run `claude` once in each spawn root and accept (`doctor` checks). Visible spawn works for Claude Code and Codex; Gemini CLI is not yet verified.
 
 ## Multiple machines
 
@@ -90,6 +122,7 @@ receive = true                     # master switch
 resume_dormant = true              # allow headless resume of closed sessions
 spawn_roots = ["~/code"]           # where spawn may start sessions (default: nowhere)
 headless_permission_mode = "default"   # default (read-only) | edits | bypass
+max_visible = 4                    # live visible (tmux) spawns at once
 [deny]
 cwd = ["~/finance/**"]             # these sessions never receive messages
 ```
@@ -103,6 +136,9 @@ Anything that can send prompts into your agent sessions can effectively run code
 - In v1, **whoever operates the hub you sign in to can inject prompts into your sessions**, and the hub sees message text while delivering it (it's deleted once delivered, or after the TTL). If that isn't acceptable, [run your own hub](docs/self-host.md); it's one `wrangler deploy`. Device signing that removes this trust is planned (spec §10.3).
 - Messages are only accepted from your own GitHub account's devices, and each machine re-checks that locally.
 - Use `[deny] cwd` for sessions that should never take outside instructions, and keep `headless_permission_mode` at `default` unless you need more.
+- **Visible spawns** run in a tmux server that anyone logged in as you can attach to, with the same permission mode; with `bypass` they act without asking until they exit or you `forget` them. They can only be started from this machine, never through the hub.
+- **Typing into an attached pane** while it's handling a message takes over that turn: the sender may get your answer, or `turn_ended_without_reply`. `attach` warns you when a message is in flight.
+- `intercom watch` shows prompts, replies and tool output from this machine's agents to you (same user only). It never leaves the machine.
 
 ## Development
 
@@ -111,6 +147,7 @@ go test ./...                         # daemon, policy, protocol, setup
 (cd hub && npm ci --legacy-peer-deps && npm test)   # hub + protocol conformance
 sh test/e2e/hub.sh                    # two daemons + local hub (no agents needed)
 sh test/e2e/local.sh                  # real Claude + Codex sessions on this machine (uses model calls)
+sh test/e2e/visible.sh                # visible spawns in tmux (uses model calls)
 ```
 
 ## License

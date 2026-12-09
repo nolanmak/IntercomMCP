@@ -28,6 +28,7 @@ type hookPayload struct {
 	Source               string `json:"source"`
 	LastAssistantMessage string `json:"last_assistant_message"`
 	StopHookActive       bool   `json:"stop_hook_active"`
+	Prompt               string `json:"prompt"`
 }
 
 // handleSessionEvent applies one hook event (§6.4).
@@ -48,8 +49,13 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	now := d.now().Unix()
-	se := d.sessions[p.SessionID]
 	pid := req.Caller.AgentPID
+	// A visible spawn's first hook joins it before anything else (§6.5 step 0).
+	if js := d.findJoin(req, p); js != nil {
+		d.join(js, p.SessionID, pid, p.TranscriptPath)
+	}
+	se := d.sessions[p.SessionID]
+	var switchTo string
 	if se != nil {
 		d.logf("event %s %s session=%s state=%s in_flight=%s turn_started=%v hook_time=%d text=%q",
 			req.Agent, req.Event, se.Name, se.State, se.InFlight, se.TurnStarted, req.HookTime, trunc(p.LastAssistantMessage, 300))
@@ -65,8 +71,15 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 		}
 		// One live session per agent pid (§6.3).
 		var inherit string
+		var carry *Session // a visible pane's fields move to the new conversation
 		if pid > 0 {
 			if prev := d.liveByPID(pid); prev != nil && prev.SessionID != p.SessionID {
+				if prev.Visible {
+					c := *prev
+					carry = &c
+					d.clearVisible(prev)
+					prev.SpawnToken = ""
+				}
 				d.endLive(prev)
 				if p.Source == "clear" {
 					// The new conversation keeps the address; the old one is renamed.
@@ -91,18 +104,25 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 		if !se.live() {
 			se.State = StateIdle
 		}
+		if carry != nil {
+			se.Visible, se.TmuxSocket, se.TmuxPane, se.TmuxPanePID, se.TmuxName, se.SpawnToken =
+				true, carry.TmuxSocket, carry.TmuxPane, carry.TmuxPanePID, carry.TmuxName, carry.SpawnToken
+		}
 		se.AgentPID = pid
 		se.TranscriptPath = orStr(p.TranscriptPath, se.TranscriptPath)
 		if p.Cwd != "" {
 			se.Cwd = p.Cwd
 		}
-		se.TmuxSocket, se.TmuxPane = parseTmux(req.Tmux), req.TmuxPan
+		if !se.Visible {
+			se.TmuxSocket, se.TmuxPane = parseTmux(req.Tmux), req.TmuxPan
+		}
 		se.AgentHome = req.AgentHome
 		if fi, err := os.Stat(se.TranscriptPath); err == nil {
 			se.TranscriptOff = fi.Size()
 		}
 	case "UserPromptSubmit":
 		se = d.ensure(se, req, p)
+		forward := switchFor(se, p.Prompt)
 		// Hooks run as separate processes and can arrive out of order under
 		// load; a turn start older than the last applied turn end is stale.
 		if req.HookTime > 0 && req.HookTime < se.LastEndHook {
@@ -114,8 +134,9 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 		if req.HookTime > 0 && se.LastStartHook > 0 && se.LastStartHook > se.LastEndHook &&
 			abs64(req.HookTime-se.LastStartHook) < int64(dupHookWindow) {
 			d.logf("session %s: ignoring duplicate UserPromptSubmit", se.Name)
-			break
+			break // a duplicate never forwards a /switch prompt either
 		}
+		switchTo = forward
 		se.LastStartHook = req.HookTime
 		if se.InFlight != "" {
 			if !se.TurnStarted {
@@ -157,7 +178,7 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 				_ = d.st.putMsg(m)
 				se.LastActivity = now
 				_ = d.st.saveSession(se)
-				return &sockapi.Response{OK: true, Block: protocol.Wrap(&m.Env), BlockID: m.ID, SessionID: se.SessionID}
+				return &sockapi.Response{OK: true, Block: d.wrapFor(se.Agent, &m.Env), BlockID: m.ID, SessionID: se.SessionID}
 			}
 		}
 	case "SessionEnd":
@@ -176,7 +197,7 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 		d.syncSession(se)
 	}
 	d.poke()
-	return &sockapi.Response{OK: true, SessionID: p.SessionID}
+	return &sockapi.Response{OK: true, SessionID: p.SessionID, Switch: switchTo}
 }
 
 // handlePrinted commits a stop-hook hand-over.
@@ -259,6 +280,7 @@ func (d *Daemon) endLive(se *Session) {
 	if se.InFlight != "" {
 		d.failInFlight(se, protocol.SessionGone, "session ended")
 	}
+	d.killVisible(se) // remain-on-exit keeps the pane (§7.9 step 5)
 	se.AgentPID = 0
 	se.BusySince = 0
 	if d.pol.Get().ResumeDormant {
@@ -272,6 +294,11 @@ func (d *Daemon) endLive(se *Session) {
 
 // forget moves a session to forgotten and fails its inbox (§7.6).
 func (d *Daemon) forget(se *Session, why string) {
+	socket, pane, name, visible := se.TmuxSocket, se.TmuxPane, se.TmuxName, se.Visible
+	if visible {
+		defer d.tmux.kill(socket, pane, name)
+		d.clearVisible(se)
+	}
 	if se.InFlight != "" {
 		d.failInFlight(se, protocol.SessionGone, why)
 	}
@@ -280,6 +307,7 @@ func (d *Daemon) forget(se *Session, why string) {
 	}
 	se.State = StateForgotten
 	se.ForgottenAt = d.now().Unix()
+	d.st.dropThreadsFor(se.SessionID)
 	se.AgentPID = 0
 	_ = d.st.saveSession(se)
 	d.syncSession(se)
@@ -306,6 +334,14 @@ func (d *Daemon) caller(c sockapi.Caller) *Session {
 	}
 	if se := d.liveByPID(c.AgentPID); se != nil {
 		return se
+	}
+	// An MCP process in a visible spawn that has not joined yet (§6.5 step 0).
+	if c.SpawnToken != "" {
+		for _, se := range d.sessions {
+			if se.State == StateStarting && se.SpawnToken == c.SpawnToken {
+				return se
+			}
+		}
 	}
 	return nil
 }
@@ -358,7 +394,7 @@ func (d *Daemon) availableAdapters(se *Session) []string {
 	var out []string
 	switch se.State {
 	case StateIdle, StateBusy:
-		if sub := d.subs[se.AgentPID]; sub != nil && sub.channel {
+		if sub := d.subs[se.AgentPID]; sub != nil && sub.channel && d.interfaceFor(se.Agent) != "cli" {
 			if se.Agent == "claude" {
 				out = append(out, "claude-channel")
 			} else {
@@ -403,8 +439,8 @@ func (d *Daemon) localInfos() []protocol.SessionInfo {
 
 // syncSession tells the hub about a session change. Caller holds mu.
 func (d *Daemon) syncSession(se *Session) {
-	if d.transport == nil {
-		return
+	if d.transport == nil || profile(se.Agent).noTools {
+		return // agy sessions are local-only (D31)
 	}
 	if se.State == StateForgotten {
 		d.transport.SyncSessions(false, nil, []string{se.SessionID})
@@ -417,15 +453,40 @@ func (d *Daemon) syncSession(se *Session) {
 func (d *Daemon) SnapshotSessions() []protocol.SessionInfo {
 	d.mu.Lock()
 	defer d.mu.Unlock()
-	return d.localInfos()
+	var out []protocol.SessionInfo
+	for _, i := range d.localInfos() {
+		if !profile(i.Agent).noTools { // agy sessions are local-only (D31)
+			out = append(out, i)
+		}
+	}
+	return out
 }
 
 func (d *Daemon) handleSessions(req sockapi.Request) *sockapi.Response {
+	if req.Name != "" {
+		d.mu.Lock()
+		defer d.mu.Unlock()
+		a, err := protocol.ParseAddress(req.Name)
+		if err != nil {
+			return errResp("bad_address", err.Error())
+		}
+		se, why := d.resolveLocal("", a.Ref)
+		if se == nil {
+			return errResp(why, "no session "+req.Name+" on this device")
+		}
+		return &sockapi.Response{OK: true, Local: d.localSession(se)}
+	}
 	d.mu.Lock()
+	var visible []string
+	for _, se := range d.sessions {
+		if se.Visible {
+			visible = append(visible, se.SessionID)
+		}
+	}
 	local := d.localInfos()
 	t := d.transport
 	d.mu.Unlock()
-	resp := &sockapi.Response{OK: true, Sessions: local}
+	resp := &sockapi.Response{OK: true, Sessions: local, Visible: visible}
 	if t != nil {
 		if remote, err := t.QuerySessions(5 * time.Second); err == nil {
 			for _, s := range remote {
@@ -667,6 +728,8 @@ func lastCompletedTurn(path string, since int64) (string, bool) {
 func (d *Daemon) reconcileOnStart() {
 	for _, se := range d.sessions {
 		switch {
+		case se.State == StateStarting:
+			d.reconcileStarting(se)
 		case se.State == StateRunningHeadless:
 			se.State = StateDormant
 			if se.InFlight != "" {

@@ -18,6 +18,7 @@ import (
 	"github.com/nolanmak/IntercomMCP/internal/hooks"
 	"github.com/nolanmak/IntercomMCP/internal/mcp"
 	"github.com/nolanmak/IntercomMCP/internal/protocol"
+	"github.com/nolanmak/IntercomMCP/internal/setup"
 	"github.com/nolanmak/IntercomMCP/internal/sockapi"
 )
 
@@ -38,18 +39,29 @@ const usage = `intercom — let Claude Code and Codex sessions message each othe
 Usage:
   intercom sessions [--machine M] [--json]   list sessions you can message
   intercom send <to> <prompt|-> [--wait] [--timeout 30m] [--no-reply] [--ttl 24h]
-               [--spawn-agent claude|codex|gemini|opencode --spawn-cwd DIR]
+               [--spawn-agent claude|codex|gemini|opencode --spawn-cwd DIR [--visible] [--spawn-model glm]]
+  intercom ask <claude|codex|google|glm> [--new] <prompt|->
+                                              ask another agent; prints its answer (one conversation per target)
+  intercom switch [claude|codex|google|glm|back] [prompt…]
+                                              in an agent session: send what you type to another agent
   intercom status <id>                        message status and reply
+  intercom await <id> [--timeout 10m]         wait for a reply and print it
   intercom inbox [<session>]                  messages waiting for a session
   intercom name <new>                         rename the current session
   intercom forget <session>                   remove a session on this device
   intercom whoami
+  intercom watch [--session REF] [--thread ID] [--no-backfill] [--json] [--full]
+                                              live view of this device's agents
+  intercom attach <session>                   open a session's tmux pane (visible spawns)
   intercom login [--hub URL] [--machine NAME] | logout | devices | revoke <machine>
-  intercom setup [--dry-run] [--local] | doctor
+  intercom interface [cli|mcp [claude|codex …]]
+  intercom setup [--interface cli|mcp] [--dry-run] [--local] [--no-auto-update] | doctor
   intercom daemon                             run the daemon (normally via launchd/systemd)
   intercom launch opencode [args]             run OpenCode so intercom can reach it (setup installs ic-opencode)
   intercom mcp [--agent claude|codex|gemini|opencode]  stdio MCP server (registered by setup)
   intercom hook <claude|codex> <event>        agent hook handler (registered by setup)
+  intercom update [--check]                   install the latest release (setup runs this every 10 min)
+  intercom auto-update [on|off|status]        toggle automatic updates (on by default)
   intercom version
 `
 
@@ -86,6 +98,20 @@ func Main(args []string) int {
 		return hooks.Run(rest[0], rest[1], os.Stdin, os.Stdout)
 	case "sessions":
 		return cmdSessions(rest)
+	case "watch":
+		return cmdWatch(rest)
+	case "attach":
+		return cmdAttach(rest)
+	case "update":
+		return cmdUpdate(rest)
+	case "ask":
+		return cmdAsk(rest)
+	case "switch":
+		return cmdSwitch(rest)
+	case "await":
+		return cmdAwait(rest)
+	case "auto-update":
+		return cmdAutoUpdate(rest)
 	case "send":
 		return cmdSend(rest)
 	case "status":
@@ -121,6 +147,8 @@ func Main(args []string) int {
 		return call(LoginFunc, rest)
 	case "logout":
 		return call(LogoutFunc, rest)
+	case "interface":
+		return setup.Interface(rest)
 	case "setup":
 		return call(SetupFunc, rest)
 	case "doctor":
@@ -254,7 +282,13 @@ func cmdSend(args []string) int {
 	ttl := fs.Duration("ttl", 24*time.Hour, "")
 	spawnAgent := fs.String("spawn-agent", "", "")
 	spawnCwd := fs.String("spawn-cwd", "", "")
-	if fs.Parse(reorder(args, map[string]bool{"wait": true, "no-reply": true})) != nil {
+	visible := fs.Bool("visible", false, "")
+	model := fs.String("spawn-model", "", "")
+	if fs.Parse(reorder(args, map[string]bool{"wait": true, "no-reply": true, "visible": true})) != nil {
+		return 2
+	}
+	if (*spawnAgent == "") != (*spawnCwd == "") || ((*visible || *model != "") && *spawnAgent == "") {
+		fmt.Fprintln(os.Stderr, "--spawn-agent and --spawn-cwd go together; --visible and --spawn-model need both")
 		return 2
 	}
 	if fs.NArg() < 2 && !(fs.NArg() == 1 && *spawnAgent != "") {
@@ -272,7 +306,7 @@ func cmdSend(args []string) int {
 	want := !*noReply
 	req := sockapi.Request{Op: sockapi.OpSend, Caller: callerFromEnv(), To: to, Prompt: prompt, WantReply: &want, TTLS: int(ttl.Seconds())}
 	if *spawnAgent != "" {
-		req.Spawn = &protocol.Spawn{Agent: *spawnAgent, Cwd: *spawnCwd}
+		req.Spawn = &protocol.Spawn{Agent: *spawnAgent, Cwd: *spawnCwd, Visible: *visible, Model: *model}
 	}
 	resp, err := sockapi.Call(req, 30*time.Second)
 	if err != nil {

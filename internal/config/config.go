@@ -50,7 +50,27 @@ type Config struct {
 	DeviceID string `toml:"device_id"`
 	UserID   int64  `toml:"user_id"`
 	Login    string `toml:"login"`
+	// AutoUpdate: nil (unset) means on.
+	AutoUpdate *bool             `toml:"auto_update,omitempty"`
+	Interface  map[string]string `toml:"interface,omitempty"`
+	// OwnedRules are agent permission rules intercom added (removed only if listed).
+	OwnedRules []string `toml:"owned_rules,omitempty"`
 }
+
+// InterfaceFor returns the agent's interface, defaulting to MCP.
+func (c *Config) InterfaceFor(agent string) string {
+	if (agent == "claude" || agent == "codex") && c.Interface[agent] == "cli" {
+		return "cli"
+	}
+	return "mcp"
+}
+
+// AutoUpdateEnabled reports whether the scheduled `intercom update` may
+// install releases. On unless turned off.
+func (c *Config) AutoUpdateEnabled() bool { return c.AutoUpdate == nil || *c.AutoUpdate }
+
+// SetAutoUpdate turns auto-update on or off.
+func (c *Config) SetAutoUpdate(on bool) { c.AutoUpdate = &on }
 
 // Load reads config.toml. A missing file yields defaults (machine from hostname).
 func Load() (*Config, error) {
@@ -72,12 +92,20 @@ func (c *Config) Save() error {
 	if err := EnsureHome(); err != nil {
 		return err
 	}
-	f, err := os.OpenFile(ConfigPath(), os.O_CREATE|os.O_TRUNC|os.O_WRONLY, 0o600)
+	f, err := os.CreateTemp(Home(), ".config-*.toml")
 	if err != nil {
 		return err
 	}
-	defer f.Close()
-	return toml.NewEncoder(f).Encode(c)
+	defer os.Remove(f.Name())
+	err = toml.NewEncoder(f).Encode(c)
+	closeErr := f.Close()
+	if err != nil {
+		return err
+	}
+	if closeErr != nil {
+		return closeErr
+	}
+	return os.Rename(f.Name(), ConfigPath())
 }
 
 // SignedIn reports whether the device has a hub identity.
