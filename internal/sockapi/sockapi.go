@@ -38,6 +38,7 @@ const (
 	OpAttach       = "attach" // an agent server to follow (OpenCode)
 	OpWatch        = "watch"  // long-lived watch connection (§6.2, §7.12)
 	OpAsk          = "ask"    // ask another agent (§8.5)
+	OpSwitch       = "switch" // set/show/clear a session's switch target (§8.5)
 )
 
 // Caller identifies who is asking: a session id, an agent pid, or neither
@@ -164,7 +165,9 @@ type Response struct {
 	Code  string `json:"code,omitempty"`
 
 	// session_event (Stop): a message for the hook to print as a block decision.
-	Block     string `json:"block,omitempty"`
+	Block string `json:"block,omitempty"`
+	// Switch: UserPromptSubmit in a switched session; the hook forwards the prompt to this target.
+	Switch    string `json:"switch,omitempty"`
 	BlockID   string `json:"block_id,omitempty"`
 	SessionID string `json:"session_id,omitempty"`
 

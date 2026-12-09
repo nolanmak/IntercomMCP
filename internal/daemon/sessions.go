@@ -55,6 +55,7 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 		d.join(js, p.SessionID, pid, p.TranscriptPath)
 	}
 	se := d.sessions[p.SessionID]
+	var switchTo string
 	if se != nil {
 		d.logf("event %s %s session=%s state=%s in_flight=%s turn_started=%v hook_time=%d text=%q",
 			req.Agent, req.Event, se.Name, se.State, se.InFlight, se.TurnStarted, req.HookTime, trunc(p.LastAssistantMessage, 300))
@@ -121,6 +122,7 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 		}
 	case "UserPromptSubmit":
 		se = d.ensure(se, req, p)
+		switchTo = switchFor(se, p.Prompt)
 		// Hooks run as separate processes and can arrive out of order under
 		// load; a turn start older than the last applied turn end is stale.
 		if req.HookTime > 0 && req.HookTime < se.LastEndHook {
@@ -194,7 +196,7 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 		d.syncSession(se)
 	}
 	d.poke()
-	return &sockapi.Response{OK: true, SessionID: p.SessionID}
+	return &sockapi.Response{OK: true, SessionID: p.SessionID, Switch: switchTo}
 }
 
 // handlePrinted commits a stop-hook hand-over.

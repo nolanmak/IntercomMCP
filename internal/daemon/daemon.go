@@ -68,6 +68,8 @@ type Session struct {
 	SpawnDeadline int64  `json:"spawn_deadline,omitempty"`
 	// Model backend the session runs on (spawn.model); resumes reuse it.
 	Model string `json:"model,omitempty"`
+	// SwitchTo: the ask target this session's typed messages go to (/switch, D32).
+	SwitchTo string `json:"switch_to,omitempty"`
 }
 
 func (s *Session) live() bool { return s.State == StateIdle || s.State == StateBusy }
@@ -341,6 +343,8 @@ func (d *Daemon) handle(req sockapi.Request) *sockapi.Response {
 		return d.handleAttach(req)
 	case sockapi.OpAsk:
 		return d.handleAsk(req)
+	case sockapi.OpSwitch:
+		return d.handleSwitch(req)
 	}
 	return errResp("bad_op", "unknown op "+req.Op)
 }

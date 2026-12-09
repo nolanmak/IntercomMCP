@@ -28,6 +28,18 @@ An address is `name` (this machine), `machine/name`, or `login/machine/name`.
 Write prompts that stand alone: the other session has none of your context. Say exactly what
 to return.
 
+## Ask another agent and show its answer here
+When the user asks you to ask, consult or get a second opinion from another agent ("ask codex…",
+"what does google think", "have glm review this"), run in the shell, with a timeout of 600000 ms:
+
+    intercom ask <claude|codex|google|glm> "<self-contained prompt>"
+
+It prints that agent's answer; print it **verbatim**, starting with `<target>: `. Each target keeps
+one conversation with this session, so a follow-up to the same target remembers (add `--new` to
+start over). `google` is Google's Antigravity CLI; `glm` is GLM 5.3 Uncensored. To make every later
+message go to another agent, run `intercom switch <target>` (the user can type `/switch <target>`;
+`/switch back` returns). Exit 3 means still working: run `intercom await <id>`.
+
 ## Review with another agent
 To get independent reviews, send the same self-contained request to several sessions with
 `wait: false` (for example a codex session and a claude session, or spawn them), then `await` each id.

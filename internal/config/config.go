@@ -52,6 +52,8 @@ type Config struct {
 	Login    string `toml:"login"`
 	// AutoUpdate: nil (unset) means on.
 	AutoUpdate *bool `toml:"auto_update,omitempty"`
+	// OwnedRules are agent permission rules intercom added (removed only if listed).
+	OwnedRules []string `toml:"owned_rules,omitempty"`
 }
 
 // AutoUpdateEnabled reports whether the scheduled `intercom update` may

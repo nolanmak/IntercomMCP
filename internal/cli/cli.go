@@ -41,6 +41,8 @@ Usage:
                [--spawn-agent claude|codex|gemini|opencode --spawn-cwd DIR [--visible] [--spawn-model glm]]
   intercom ask <claude|codex|google|glm> [--new] <prompt|->
                                               ask another agent; prints its answer (one conversation per target)
+  intercom switch [claude|codex|google|glm|back] [prompt…]
+                                              in an agent session: send what you type to another agent
   intercom status <id>                        message status and reply
   intercom await <id> [--timeout 10m]         wait for a reply and print it
   intercom inbox [<session>]                  messages waiting for a session
@@ -102,6 +104,8 @@ func Main(args []string) int {
 		return cmdUpdate(rest)
 	case "ask":
 		return cmdAsk(rest)
+	case "switch":
+		return cmdSwitch(rest)
 	case "await":
 		return cmdAwait(rest)
 	case "auto-update":
