@@ -37,6 +37,12 @@ jobs:
           next="v${maj:-0}.${min:-0}.$(( ${pat:-0} + 1 ))"
           echo "releasing $next (after $last)"
           git tag "$next"
+          # Push the tag at this exact commit before publishing. Otherwise GitHub
+          # creates it at main's head when the release is made, and a merge that
+          # lands meanwhile gets a tag whose binaries were built from older code.
+          git push "https://x-access-token:${GITHUB_TOKEN}@github.com/${GITHUB_REPOSITORY}.git" "refs/tags/$next"
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
       - uses: goreleaser/goreleaser-action@a4f02ab5355a589de60d917a659ce617ed19b3de # v7.3.0
         if: env.SKIP != '1'
         with:
