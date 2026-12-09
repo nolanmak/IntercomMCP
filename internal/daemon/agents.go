@@ -4,6 +4,7 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
+	"github.com/nolanmak/IntercomMCP/internal/protocol"
 	"os"
 	"os/exec"
 	"strings"
@@ -31,11 +32,16 @@ type agentProfile struct {
 	streams bool
 	// visibleSpawn: the agent may be started interactively in tmux (§7.9; S6/S7).
 	visibleSpawn bool
+	// promptHook: a UserPromptSubmit hook that can return additionalContext (/switch, D32).
+	promptHook bool
+	// noTools: the agent has no intercom tools (headless-only agy); its wrapper footer
+	// doesn't mention the reply tool, and its sessions are local-only (D31).
+	noTools bool
 }
 
 var agents = map[string]*agentProfile{
 	"claude": {
-		stopHook: true, transcriptTail: true, spawnIDKnown: true, streams: true, visibleSpawn: true,
+		stopHook: true, transcriptTail: true, spawnIDKnown: true, streams: true, visibleSpawn: true, promptHook: true,
 		permissions: map[string][]string{
 			"default": {"--permission-mode", "default"},
 			"edits":   {"--permission-mode", "acceptEdits"},
@@ -58,6 +64,14 @@ var agents = map[string]*agentProfile{
 			"bypass":  {"--approval-mode", "yolo"},
 		},
 	},
+	"agy": {
+		noTools: true,
+		permissions: map[string][]string{
+			"default": {"--mode", "plan"}, // headless agy runs tools freely without a mode (S10)
+			"edits":   {"--mode", "accept-edits"},
+			"bypass":  {"--dangerously-skip-permissions"},
+		},
+	},
 	"opencode": {
 		queue: true,
 		permissions: map[string][]string{
@@ -69,7 +83,7 @@ var agents = map[string]*agentProfile{
 }
 
 // AgentNames lists supported agents.
-func AgentNames() []string { return []string{"claude", "codex", "gemini", "opencode"} }
+func AgentNames() []string { return []string{"claude", "codex", "gemini", "opencode", "agy"} }
 
 func profile(agent string) *agentProfile {
 	if p := agents[agent]; p != nil {
@@ -200,6 +214,32 @@ func headlessCommand(se *Session, spawn bool, perm []string, text string) (*head
 			}
 			return ""
 		}
+	case "agy":
+		args := []string{"-p", text, "--output-format", "json"}
+		if !spawn {
+			args = append(args, "--conversation", se.SessionID)
+		}
+		h.cmd = exec.Command(agentBin("agy"), append(args, perm...)...)
+		h.idFromLine = func(line []byte) string {
+			var r struct {
+				ID string `json:"conversation_id"`
+			}
+			if json.Unmarshal(line, &r) == nil {
+				return r.ID
+			}
+			return ""
+		}
+		h.result = func(out []byte) string {
+			var r struct {
+				Status   string `json:"status"`
+				Response string `json:"response"`
+				Error    string `json:"error"`
+			}
+			if i := bytes.IndexByte(out, '{'); i >= 0 && json.Unmarshal(out[i:], &r) == nil && r.Status == "SUCCESS" && r.Error == "" {
+				return strings.TrimSpace(r.Response)
+			}
+			return ""
+		}
 	case "opencode":
 		args := []string{"run", "--format", "json"}
 		if !spawn {
@@ -283,4 +323,23 @@ func AgentCapabilities() map[string][2]bool {
 		out[a] = [2]bool{p.streams, p.visibleSpawn}
 	}
 	return out
+}
+
+const toolsFooter = "Reply with the intercom `reply` tool, or end your turn and your final message is sent back automatically."
+
+// footerFor is the §7.8 wrapper footer for a receiving agent.
+func footerFor(agent string) string {
+	if profile(agent).noTools {
+		return "End your turn; your final message is sent back automatically."
+	}
+	return toolsFooter
+}
+
+// wrapFor wraps a message for a receiving agent (§7.8).
+func wrapFor(agent string, e *protocol.Envelope) string {
+	w := protocol.Wrap(e)
+	if f := footerFor(agent); f != toolsFooter {
+		w = strings.Replace(w, toolsFooter, f, 1)
+	}
+	return w
 }

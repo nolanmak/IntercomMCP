@@ -303,7 +303,7 @@ func (d *Daemon) deliverAll() {
 			// app-server, which then owns it (headless resume fails with
 			// "already has an active writer"); codex queue reaches it there.
 			if profile(se.Agent).queue && m.Env.Spawn == nil && !strings.HasPrefix(se.SessionID, "pending-") {
-				if err := d.runQueue(se, protocol.Wrap(&m.Env)); err == nil {
+				if err := d.runQueue(se, wrapFor(se.Agent, &m.Env)); err == nil {
 					se.State = StateIdle
 					d.handOver(se, m, false)
 					continue
@@ -323,7 +323,7 @@ func (d *Daemon) deliverAll() {
 			continue
 		}
 		// idle live session: push adapters in order (§7.3).
-		text := protocol.Wrap(&m.Env)
+		text := wrapFor(se.Agent, &m.Env)
 		switch {
 		case d.subs[se.AgentPID] != nil && d.subs[se.AgentPID].channel:
 			sub := d.subs[se.AgentPID]

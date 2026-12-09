@@ -145,7 +145,7 @@ func (d *Daemon) acceptVisible(env *protocol.Envelope, viaHub bool) *protocol.Fa
 		argv = append(argv, "--session-id", se.SessionID)
 	}
 	argv = append(append(argv, modelArgs...), flags...)
-	socket, pane, panePID, err := d.tmux.launch(tmuxLaunch{name: se.TmuxName, cwd: cwd, argv: argv, prompt: protocol.Wrap(&m.Env), env: modelEnv})
+	socket, pane, panePID, err := d.tmux.launch(tmuxLaunch{name: se.TmuxName, cwd: cwd, argv: argv, prompt: wrapFor(se.Agent, &m.Env), env: modelEnv})
 	if err != nil {
 		d.failIn(m, protocol.SpawnFailed, "tmux: "+err.Error())
 		se.InFlight = ""
