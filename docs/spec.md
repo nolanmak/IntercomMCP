@@ -1,6 +1,6 @@
 # IntercomMCP — Specification
 
-Status: **v0.7** (implemented) (2026-12-08). S6 failed: Gemini CLI no longer serves personal accounts (O8). This document is the source of truth. Coding agents build what is
+Status: **v0.8** (2026-12-08). v0.7 (and D25) is implemented. The v0.8 addition (D26–D28, §8.4, Stage 5) is designed and parked behind v0.9 (`ask`/`switch`); it is not built. This document is the source of truth. Coding agents build what is
 written here; anything not written here is a question, not a license to guess. Decisions are numbered
 (D1…) so code, issues and amendments can cite them.
 
@@ -69,6 +69,9 @@ session on one machine to hand a task to a Claude session on another and get the
 | D23 | **Visible spawns use a separate, non-prompting permission mapping** (§7.9). Each `headless_permission_mode` value maps to interactive flags that never stop to ask a human for a tool permission. This covers permission prompts only. Trust and confirmation dialogs are O10. If an agent has no such flags for a mode, a visible spawn of that agent in that mode is refused with `rejected_by_policy`. | Interactive `default` modes prompt, and a visible session is not necessarily watched. A spawn that stops on a prompt nobody answers holds a slot until `turn_timeout`. |
 | D24 | **Visible spawns are same-device only.** The sending daemon refuses `visible: true` with a remote `to`. A receiving daemon refuses any transport-delivered envelope with `visible: true`. | `attach` is a local tmux command. Older daemons would silently ignore `visible` and start a headless run instead. Keeping visible spawns off the hub also means a compromised hub can't open interactive `bypass` sessions (R1). |
 | D25 | **Spawns can run on another model backend** (`spawn.model`, §7.9), e.g. `glm` (GLM 5.3 Uncensored via Experiential Labs) for `codex` or `claude`. intercom sets the provider itself and keeps its own permission flags (`headless_permission_mode`, D23), never a launcher's permission bypass. The API key comes from the target machine's environment or its dotenv file, never from the message, and never appears on a command line. The model is stored on the session, so resumes use it too. | A model behind a launcher that disables every permission check would otherwise get full machine access whatever the policy says. Keys stay on each machine. |
+| D26 | **The agent interface is a per-agent choice: `mcp` (default) or `cli`** (§8.4). In `cli` mode intercom registers no MCP server for that agent; the agent uses `intercom` commands through its shell, taught by a CLI variant of the skill. Hooks and the daemon are the same in both modes. | Each MCP server is a process per open session (measured on macOS: about 5 MB each and 0% CPU when idle; 16 of them on one machine) plus tool descriptions in the context of agents that load tool schemas up front. Some users would rather spend nothing until intercom is used. The daemon and hooks are what make delivery work, so they stay. |
+| D27 | **`intercom agent …` is a complete agent interface for `cli` agents** (§8.4). It mirrors the seven MCP tools with the same semantics and JSON output, resolves the calling session by §6.5 with an explicit agent hint, and never falls back to the `cli` pseudo-session. Plain `intercom` commands are unchanged. | A `cli` agent must be able to do everything an `mcp` agent can, or switching modes silently removes features. Today the CLI identifies its caller from environment variables only, so inside Codex (which exports no session id) it sends as the `cli` pseudo-session. |
+| D28 | **`cli` mode gives up idle push into Claude** (`claude-channel`, which needs an MCP subscription), so `cli` mode removes `ic-claude`. Claude sessions in `cli` mode receive through `stop-hook` and `tmux` only. The only other delivery difference is the wrapper footer (§8.4). | Stated so nobody builds a second push path. The trade is documented in `doctor` and the README. |
 
 ## 3. Non-goals (v1)
 
@@ -853,6 +856,100 @@ hook <agent> <event> | watch [--session REF] [--thread ID] [--no-backfill] [--js
   continues. Exit 0 = replied/delivered, 1 = failed/expired (reason on stderr), 2 = usage error.
 - `inbox` shows waiting messages for a session (default: the current one) without delivering them.
 
+### 8.4 Agent interface: MCP or CLI (D26–D28)
+
+**Agent interface** (glossary): how an agent session calls intercom, through MCP tools (`mcp`) or
+through `intercom agent …` shell commands (`cli`). Unrelated to the `Transport` interface (§3).
+
+- **Scope.** `cli` is supported for `claude` and `codex`. `gemini` and `opencode` stay `mcp`: neither
+  has a known skill location to teach the commands, and OpenCode also reads `~/.claude/skills`.
+  Deferred, trigger: a skill location for that agent. `intercom interface cli gemini` exits 2 with
+  that reason.
+- **Setting.** `interface` in `config.toml` maps an agent to `mcp` or `cli`, for example
+  `interface = { codex = "cli" }`. An agent that isn't listed is `mcp`. Commands:
+  `intercom interface` (show), `intercom interface cli|mcp [claude|codex …]` (no agent = both). A
+  plain `setup` applies the stored value for each agent. `setup --interface cli|mcp` overwrites the
+  stored value for every agent it configures, then applies it. The daemon re-reads `config.toml` when
+  its mtime changes, as it does for `policy.toml` (§10.2).
+- **Agent namespace (D27).** `intercom agent <command>` is the whole agent-facing CLI. These are
+  the same commands and semantics as the MCP tools:
+
+  | Command | MCP tool |
+  |---|---|
+  | `sessions` | `list_sessions` |
+  | `send <to> <prompt\|->` | `send` |
+  | `await <id>` | `await` |
+  | `reply <text\|-> [--id ID]` | `reply` |
+  | `inbox` | `peek_inbox`, own session only |
+  | `name <new>` | `set_name` |
+  | `whoami` | `whoami` |
+
+  - **Output.** Every `agent` command prints JSON: on success, exactly the MCP tool's result object.
+    On failure it prints `{"error":{"code":…,"message":…}}`.
+  - **Exit codes.** 0 = success and done. 3 = not done yet (`done: false`). 1 = failure. 2 = usage.
+    4 = the calling session can't be resolved.
+  - **Flags.** `send` takes `--no-reply`, `--wait-s N` (default 50, clamped to 1–600),
+    `--no-wait`, and `--spawn-agent/--spawn-cwd/--visible/--spawn-model`. It sends with
+    `wait: true` unless `--no-wait`, so `would_deadlock` (§7.7) applies as for MCP. `await <id>` takes
+    `--wait-s N` (same default and clamp).
+  - **Caller.** It is resolved in §6.5 order: step 0 (`INTERCOM_SPAWN`), then `INTERCOM_SESSION_ID`,
+    then `CLAUDE_CODE_SESSION_ID`, then the process walk. The walk uses the agent named by
+    `--agent claude|codex`, which every command in the CLI skill passes, and stops at the first
+    process whose basename is exactly that agent, so helper binaries such as `codex-linux-sandbox`
+    don't count. If several live sessions share that pid, or none matches, the command exits 4. It
+    never falls back to the `cli` pseudo-session.
+  - **Existing commands.** Plain `intercom send`, `sessions --json` and the rest are unchanged.
+    They stay the human and script interface, with today's caller rules.
+- **Shell permission.** Agents in safe modes (spawns run with D23 flags) can only run commands that
+  are pre-approved.
+  - **Claude.** `setup` adds exactly `Bash(intercom agent:*)` to `permissions.allow` in
+    `~/.claude/settings.json`. It records in `config.toml` (`owned_rules`) that it added the rule, and
+    removes it on switching to `mcp` only if `owned_rules` says intercom added it. A rule the user
+    added themselves is never removed. S9 checks that `dontAsk`, headless `default` and visible spawns
+    honour the rule, and that compound commands (`;`, `&&`, `$(…)`, pipes) are not approved by it.
+  - **Codex.** Codex has no allow rule. Its sandbox decides. S9 runs `intercom agent whoami` under each
+    Codex run kind, and the result is filled in here:
+    - interactive with `-s read-only` and with `-s workspace-write`;
+    - headless spawn;
+    - headless resume (`exec … resume`);
+    - visible spawn (`-a never -s …`).
+
+    If any run kind can't reach `~/.intercom/daemon.sock`, Codex `cli` mode is not offered at all:
+    `intercom interface cli codex` exits 2 with S9's reason. Codex is never left half-working.
+- **PATH.** `setup` installs `~/.local/bin/intercom` as a symlink to its own binary, and the
+  daemon's `pathEnv()` includes `~/.local/bin`. The skill's commands start with `intercom agent`, so
+  the Claude rule matches. S9 checks that the command resolves in spawned and interactive shells.
+- **Switching** runs the same per-agent steps as `setup`, idempotently.
+  - **To `cli`:**
+    - Remove intercom's MCP registration: for Claude, `claude mcp remove --scope user intercom`; for
+      Codex, drop `[mcp_servers.intercom]` and its tool approvals from the managed block, keeping the
+      hooks.
+    - Remove the `ic-claude` launcher, which loads `server:intercom` channels (D28), and print how to
+      start Claude now.
+    - Install the CLI skill variant and the Claude permission rule.
+  - **To `mcp`:** the reverse, including reinstalling `ic-claude`.
+  - Hooks, the daemon and policy are untouched either way.
+  - Sessions that are already open keep the MCP server or tool list they started with until they
+    restart. Their skill and permission rule can change underneath them. `intercom interface` prints
+    a note to restart open sessions.
+- **Message wrapper.** The receiving daemon chooses the §7.8 footer by the target agent's interface.
+  For `mcp` it is unchanged. For `cli` it says: `Reply with intercom agent reply (it reads stdin), or
+  end your turn and your final message is sent back automatically.`
+- **Skill.** `skill/SKILL.md` stays the MCP variant. `skill/SKILL-cli.md` has the same rules, with
+  commands instead of tools. Its waiting pattern: `intercom agent send … --wait-s 540`, then
+  `intercom agent await <id> --wait-s 540` while the exit code is 3. It tells the agent to give its
+  shell call a timeout above 540 s (Claude Bash: `timeout` 600000 ms). S9 confirms Codex's shell
+  timeout. If Codex can't wait 540 s, the Codex variant uses S9's measured value minus 10 s.
+  - Claude's skill is written to `~/.claude/skills/intercom/`. Codex's location is O7, which S9
+    closes. Codex `cli` mode requires O7 to be closed.
+- **Doctor** shows each agent's interface. For `cli` agents it checks the skill, the Claude rule, the
+  `~/.local/bin/intercom` link, and that `ic-claude` is gone, and warns that idle Claude push is off
+  (D28). For `mcp` agents it keeps today's checks.
+- **Out of scope:** a lazily started MCP server, or one shared MCP server per machine. Agents start
+  MCP servers per session and give no way to defer that. Trigger: an agent that supports on-demand or
+  shared MCP servers.
+
+
 ## 9. Hub
 
 ### 9.1 HTTP endpoints
@@ -1091,6 +1188,32 @@ R1/R3 disclosure), `docs/self-host.md`.
 - Exit: on a clean macOS user account and a clean Linux box with Claude Code and Codex already logged
   in, the release binary + `intercom setup` + `test/e2e/local.sh` pass with no manual config edits.
 
+**Stage 5 — Optional MCP (v0.8).** Do not start a step before the previous step's exit passes.
+- **5a — Spike S9 (Claude and Codex).** Script in `spikes/`, results in `docs/spikes.md`. It checks:
+  - **Claude:** with `Bash(intercom agent:*)` allowed, `intercom agent whoami` and `send` run without
+    a prompt in an interactive session, under headless `default`, and in a visible `dontAsk` spawn.
+    Compound commands are not approved.
+  - **Codex:** `intercom agent whoami` under each run kind listed in §8.4, reaching the socket or not.
+    The Codex shell timeout. The Codex skills directory (O7).
+  - **Both:** `intercom` resolves on PATH, and the process walk is correct with two concurrent
+    sessions of the same agent.
+
+  Exit: written up. §8.4's Codex outcome, the skill wait values and O7 are filled in.
+- **5b — The agent namespace (D27).** `intercom agent …` with JSON output, exit codes and caller
+  rules; `send` with `wait: true`.
+
+  Exit: unit tests that each command's output equals its MCP tool's result, that `would_deadlock`
+  fires for a CLI send, that an unresolved caller exits 4, and that a fake helper process is skipped
+  by the walk.
+- **5c — Interface setting.** `config.toml` `interface` and `owned_rules`, `intercom interface`,
+  `setup` (stored value and `--interface`), the switch steps both ways, the Claude rule, the
+  `~/.local/bin` link, the `ic-claude` removal, the CLI skill, the footer variant, and `doctor`.
+
+  Exit: unit tests for each agent's switch (idempotent, leaves user config and user-added rules
+  alone). `test/e2e/local.sh` passes with Claude in `cli` mode, and with Codex in `cli` mode if S9
+  allowed it; otherwise the test asserts that `intercom interface cli codex` is refused.
+- **5d — Docs.** README: the two modes, what `cli` mode gives up, and how to switch.
+
 **Stage 4 — Watch and visible spawn (v0.7).** The Stage 0–3 exits passed with v0.6, except
 O7 (the Codex skills directory), which is still open and does not block Stage 4. Within Stage 4, do not start a step before the previous step's exit
 passes.
@@ -1185,11 +1308,14 @@ and answering with `reply`; ignoring a message id already handled (R6); not send
 | O7 | Codex skills directory | §12 step 5 | Stage 3 (does not block Stage 4) |
 | ~~O8~~ | Resolved by S6 (docs/spikes.md): FAIL. Gemini CLI no longer serves personal Google accounts; Gemini stays headless-only with `streams`/`visibleSpawn` false. Google's replacement, the Antigravity CLI (`agy`), is a new agent profile tracked in its own issue. | — | done |
 | ~~O9~~ | Resolved by S7 (docs/spikes.md). Past text: Claude/Codex: `stream-json` parity, `dontAsk` and the Codex non-prompting flags, the visible launch and join, first-launch dialogs (S7) | 4b, 4c (Claude fixtures), 4d | 4a |
+| O11 ★ | S9: can every Codex run kind reach the daemon socket; does Claude honour `Bash(intercom agent:*)` in every mode without approving compound commands; what is Codex's shell timeout and skills directory (O7)? | 5c for Codex (Claude only needs the rule check) | 5a |
 | ~~O10~~ | Resolved by S7. Claude shows a workspace-trust dialog in an untrusted folder, and trusting a folder covers its subfolders. Codex shows none with `-a never -s …`. Rule: each `spawn_roots` entry must be trusted in Claude once (run `claude` there and accept). `doctor` reads `~/.claude.json` `projects[<root>].hasTrustDialogAccepted`, read-only, and warns per untrusted root. The daemon never writes agent config. Past text: First-launch trust dialogs in a fresh `spawn_roots` cwd. If S6/S7 find them, either pre-trust the cwd in the agent's own config (decided per agent, with the file and key named here), or accept that the first visible spawn in a new directory fails and shows the dialog text in `spawn_failed` | 4d for that agent | 4a result. Note that the timeout kills the pane, so nobody answers the dialog, and every visible spawn in that directory fails the same way, not only the first. Recommended per agent, from S7: pre-trust the cwd if the agent has a documented config key for it; else require a manual one-time step (run the agent once in each spawn root), which `doctor` reports. Codex's "Hooks need review" prompt (§6.4) is the same problem. `doctor` already checks `trusted_hash` |
 
 ★ = load-bearing.
 
 ## Changelog
+
+- v0.8 (2026-12-08): optional MCP. D26–D28, §8.4, Stage 5, O11.
 
 - v0.7.1 (2026-12-08): D25 model backends (`spawn.model`, `glm`).
 - v0.7 (2026-12-08): watch and visible spawn; designed, not built. Changes by section:
