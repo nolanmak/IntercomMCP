@@ -125,3 +125,27 @@ func exactAgent(args string) bool {
 	}
 	return strings.Contains(fields[0], "/claude/versions/")
 }
+
+// FindNamedAgent returns the nearest ancestor with the requested exact basename.
+func FindNamedAgent(agent string) int {
+	return walkAgent(os.Getppid(), agent, info)
+}
+
+func walkAgent(pid int, agent string, lookup func(int) (int, string)) int {
+	for agent != "" && pid > 1 {
+		parent, args := lookup(pid)
+		fields := strings.Fields(args)
+		if len(fields) > 0 && filepath.Base(fields[0]) == agent {
+			return pid
+		}
+		if len(fields) > 1 && filepath.Base(fields[0]) == "node" &&
+			filepath.Base(fields[1]) == agent {
+			return pid
+		}
+		if parent == pid {
+			break
+		}
+		pid = parent
+	}
+	return 0
+}
