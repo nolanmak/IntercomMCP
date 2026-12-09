@@ -167,3 +167,16 @@ func TestClaudeSwitchInstall(t *testing.T) {
 		t.Fatalf("after remove:\n%s", b)
 	}
 }
+
+// setup run by the update job itself must not unload that job (it would kill
+// the running update and leave the job unloaded; seen live on two Macs).
+func TestUpdateJobNotReloadedFromInsideItself(t *testing.T) {
+	t.Setenv("XPC_SERVICE_NAME", "ai.intercom.update")
+	if reloadUpdateJob() {
+		t.Fatal("inside the update job: don't bootout/bootstrap it")
+	}
+	t.Setenv("XPC_SERVICE_NAME", "0")
+	if !reloadUpdateJob() {
+		t.Fatal("from a terminal: reload as before")
+	}
+}
