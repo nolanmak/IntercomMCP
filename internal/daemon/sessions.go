@@ -326,6 +326,9 @@ func (d *Daemon) liveByPID(pid int) *Session {
 
 // caller resolves who is asking (§6.5). Returns nil for the cli pseudo-session.
 func (d *Daemon) caller(c sockapi.Caller) *Session {
+	if c.Strict {
+		return d.strictCaller(c)
+	}
 	if c.SessionID != "" {
 		if se := d.sessions[c.SessionID]; se != nil {
 			return se
@@ -343,6 +346,33 @@ func (d *Daemon) caller(c sockapi.Caller) *Session {
 		}
 	}
 	return nil
+}
+
+// strictCaller follows the agent CLI precedence. The caller holds mu.
+func (d *Daemon) strictCaller(c sockapi.Caller) *Session {
+	if c.SpawnToken != "" {
+		for _, se := range d.sessions {
+			if se.State == StateStarting && se.SpawnToken == c.SpawnToken {
+				return se
+			}
+		}
+	}
+	if c.SessionID != "" {
+		if se := d.sessions[c.SessionID]; se != nil && se.State != StateForgotten && se.SessionID != CLISessionID {
+			return se
+		}
+		return nil
+	}
+	var match *Session
+	for _, se := range d.sessions {
+		if c.AgentPID > 0 && se.AgentPID == c.AgentPID && se.live() && se.SessionID != CLISessionID {
+			if match != nil {
+				return nil
+			}
+			match = se
+		}
+	}
+	return match
 }
 
 func (d *Daemon) selfParty(se *Session) protocol.Party {
@@ -533,6 +563,9 @@ func (d *Daemon) handleWhoami(req sockapi.Request) *sockapi.Response {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	se := d.caller(req.Caller)
+	if req.Caller.Strict && se == nil {
+		return unresolvedAgent()
+	}
 	resp := &sockapi.Response{OK: true, Address: d.selfParty(se).FullAddress(), Login: d.cfg.Login, Hub: d.cfg.HubURL}
 	if se != nil {
 		resp.SessionID = se.SessionID

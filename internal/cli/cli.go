@@ -36,6 +36,7 @@ var (
 const usage = `intercom — let Claude Code and Codex sessions message each other
 
 Usage:
+  intercom agent <sessions|send|await|reply|inbox|name|whoami> [--agent claude|codex]
   intercom sessions [--machine M] [--json]   list sessions you can message
   intercom send <to> <prompt|-> [--wait] [--timeout 30m] [--no-reply] [--ttl 24h]
                [--spawn-agent claude|codex|gemini|opencode --spawn-cwd DIR [--visible] [--spawn-model glm]]
@@ -94,6 +95,8 @@ func Main(args []string) int {
 			return 0
 		}
 		return hooks.Run(rest[0], rest[1], os.Stdin, os.Stdout)
+	case "agent":
+		return runAgent(rest, os.Stdin, os.Stdout, sockapi.Call)
 	case "sessions":
 		return cmdSessions(rest)
 	case "watch":

@@ -297,19 +297,23 @@ func (s *Server) call(name string, raw json.RawMessage) (string, bool) {
 	if !resp.OK {
 		return fmt.Sprintf("error (%s): %s", resp.Code, resp.Error), true
 	}
-	var v any
-	switch name {
-	case "list_sessions":
-		v = map[string]any{"sessions": resp.Sessions, "hub": resp.HubState, "visible_session_ids": resp.Visible}
-	case "send", "await":
-		v = resp.Message
-	case "reply":
-		v = map[string]any{"ok": true}
-	case "peek_inbox":
-		v = map[string]any{"inbox": resp.Inbox}
-	case "set_name", "whoami":
-		v = map[string]any{"address": resp.Address, "hub": resp.HubState}
-	}
-	b, _ := json.MarshalIndent(v, "", "  ")
+	b, _ := json.MarshalIndent(ToolResult(req.Op, resp), "", "  ")
 	return string(b), false
+}
+
+// ToolResult returns the JSON payload shared by MCP and the agent CLI.
+func ToolResult(op string, resp *sockapi.Response) any {
+	switch op {
+	case sockapi.OpSessions:
+		return map[string]any{"sessions": resp.Sessions, "hub": resp.HubState, "visible_session_ids": resp.Visible}
+	case sockapi.OpSend, sockapi.OpAwait:
+		return resp.Message
+	case sockapi.OpReply:
+		return map[string]any{"ok": true}
+	case sockapi.OpPeekInbox:
+		return map[string]any{"inbox": resp.Inbox}
+	case sockapi.OpSetName, sockapi.OpWhoami:
+		return map[string]any{"address": resp.Address, "hub": resp.HubState}
+	}
+	return nil
 }

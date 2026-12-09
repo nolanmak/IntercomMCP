@@ -307,7 +307,20 @@ func errResp(code, msg string) *sockapi.Response {
 }
 
 // handle dispatches one request/response op.
+func unresolvedAgent() *sockapi.Response {
+	return errResp("no_session", "could not resolve the calling agent session")
+}
+
 func (d *Daemon) handle(req sockapi.Request) *sockapi.Response {
+	// These operations don't otherwise look up their caller.
+	if req.Caller.Strict && (req.Op == sockapi.OpSessions || req.Op == sockapi.OpAwait) {
+		d.mu.Lock()
+		resolved := d.caller(req.Caller) != nil
+		d.mu.Unlock()
+		if !resolved {
+			return unresolvedAgent()
+		}
+	}
 	switch req.Op {
 	case sockapi.OpPing:
 		return &sockapi.Response{OK: true}

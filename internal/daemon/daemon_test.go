@@ -393,3 +393,53 @@ func TestDuplicateTurnStartIgnored(t *testing.T) {
 		t.Fatalf("got %+v", st)
 	}
 }
+
+func TestAgentCallerResolution(t *testing.T) {
+	d, _ := setup2(t)
+	a, b := d.sessions["aaaa1111"], d.sessions["bbbb2222"]
+	a.AgentPID, b.AgentPID = 42, 42
+	for _, c := range []sockapi.Caller{{}, {AgentPID: 42}, {SessionID: "missing", AgentPID: 42}} {
+		c.Strict = true
+		r := d.handle(sockapi.Request{Op: sockapi.OpSessions, Caller: c})
+		if r.OK || r.Code != "no_session" {
+			t.Fatalf("want unresolved for %+v, got %+v", c, r)
+		}
+	}
+	b.State, b.SpawnToken = StateStarting, "spawn"
+	r := d.handle(sockapi.Request{Op: sockapi.OpWhoami, Caller: sockapi.Caller{
+		Strict: true, SpawnToken: "spawn", SessionID: a.SessionID, AgentPID: 42,
+	}})
+	if !r.OK || r.SessionID != b.SessionID {
+		t.Fatalf("want spawn to take precedence, got %+v", r)
+	}
+}
+
+func TestAgentSendWouldDeadlock(t *testing.T) {
+	d, _ := setup2(t)
+	d.handle(sockapi.Request{Op: sockapi.OpSend, Caller: sockapi.Caller{SessionID: "aaaa1111"},
+		To: "bbbb2222", Prompt: "q", Wait: true, WaitS: 1})
+	d.mu.Lock()
+	d.deliverAll()
+	d.mu.Unlock()
+	event(t, d, "codex", "UserPromptSubmit", "bbbb2222", 0, nil)
+	r := d.handle(sockapi.Request{Op: sockapi.OpSend, Caller: sockapi.Caller{SessionID: "bbbb2222", Strict: true},
+		To: "aaaa1111", Prompt: "question back", Wait: true, WaitS: 1})
+	if r.Message == nil || r.Message.Failure == nil || r.Message.Failure.Reason != protocol.WouldDeadlock {
+		t.Fatalf("want would_deadlock, got %+v", r)
+	}
+}
+
+func TestAgentInboxOwnSession(t *testing.T) {
+	d, _ := setup2(t)
+	in := send(t, d, "bbbb2222", "aaaa1111", "for caller")
+	other := send(t, d, "aaaa1111", "bbbb2222", "for other session")
+	if !in.OK || !other.OK {
+		t.Fatalf("could not seed inboxes: %+v, %+v", in, other)
+	}
+	r := d.handle(sockapi.Request{
+		Op: sockapi.OpPeekInbox, Caller: sockapi.Caller{Strict: true, SessionID: "aaaa1111"}, Name: d.sessions["bbbb2222"].Name,
+	})
+	if !r.OK || len(r.Inbox) != 1 || r.Inbox[0].ID != in.Message.ID {
+		t.Fatalf("want only caller's message, got %+v", r)
+	}
+}

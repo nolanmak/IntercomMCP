@@ -23,6 +23,10 @@ const (
 func (d *Daemon) handleSend(req sockapi.Request) *sockapi.Response {
 	d.mu.Lock()
 	sender := d.caller(req.Caller)
+	if req.Caller.Strict && sender == nil {
+		d.mu.Unlock()
+		return unresolvedAgent()
+	}
 	env, toLocal, fail := d.buildPrompt(sender, req)
 	if fail != nil {
 		d.mu.Unlock()
@@ -453,6 +457,9 @@ func (d *Daemon) handleReply(req sockapi.Request) *sockapi.Response {
 	if se == nil {
 		return errResp("no_session", "this process is not in a registered session (run `intercom setup` to install hooks)")
 	}
+	if req.Caller.Strict && se.State == StateStarting {
+		return errResp("not_ready", "the visible session has not joined yet")
+	}
 	id := orStr(req.ID, se.InFlight)
 	if id == "" {
 		return errResp("no_message", "no message to reply to: pass message_id")
@@ -647,7 +654,7 @@ func (d *Daemon) handlePeek(req sockapi.Request) *sockapi.Response {
 	d.mu.Lock()
 	defer d.mu.Unlock()
 	se := d.caller(req.Caller)
-	if req.Name != "" {
+	if !req.Caller.Strict && req.Name != "" {
 		a, err := protocol.ParseAddress(req.Name)
 		if err != nil {
 			return errResp("bad_address", err.Error())
@@ -656,6 +663,9 @@ func (d *Daemon) handlePeek(req sockapi.Request) *sockapi.Response {
 	}
 	if se == nil {
 		return errResp("no_session", "no session (run inside an agent session or name one)")
+	}
+	if req.Caller.Strict && se.State == StateStarting {
+		return errResp("not_ready", "the visible session has not joined yet")
 	}
 	resp := &sockapi.Response{OK: true}
 	for _, m := range d.st.queryMsgs(`dir='in' AND party=? AND status=? ORDER BY created, id`, se.SessionID, protocol.StAtDevice) {
