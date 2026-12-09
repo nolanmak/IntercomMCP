@@ -128,3 +128,42 @@ func TestUpdateAgentDefinitions(t *testing.T) {
 		t.Fatalf("systemd:\n%s\n%s", svc, timer)
 	}
 }
+
+func TestClaudeSwitchSetup(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	t.Setenv("INTERCOM_HOME", filepath.Join(h, ".intercom"))
+	p := filepath.Join(h, ".claude", "settings.json")
+	if err := os.MkdirAll(filepath.Dir(p), 0o755); err != nil {
+		t.Fatal(err)
+	}
+	if err := os.WriteFile(p, []byte(`{"permissions":{"allow":["Bash(intercom ask:*)","Bash(other:*)"]}}`), 0o600); err != nil {
+		t.Fatal(err)
+	}
+	for i := 0; i < 2; i++ {
+		if err := installClaudeHooks("/opt/intercom"); err != nil {
+			t.Fatal(err)
+		}
+		if err := installClaudeSwitch(); err != nil {
+			t.Fatal(err)
+		}
+	}
+	b, err := os.ReadFile(p)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if strings.Count(string(b), "Bash(intercom switch:*)") != 1 ||
+		strings.Count(string(b), "Bash(intercom ask:*)") != 1 ||
+		!strings.Contains(string(b), "Bash(other:*)") ||
+		strings.Count(string(b), `"timeout": 900`) != 1 {
+		t.Fatalf("unexpected settings: %s", b)
+	}
+	b, err = os.ReadFile(filepath.Join(h, ".intercom", "config.toml"))
+	if err != nil || !strings.Contains(string(b), "Bash(intercom switch:*)") || strings.Contains(string(b), "Bash(intercom ask:*)") {
+		t.Fatalf("unexpected ownership: %s (%v)", b, err)
+	}
+	b, err = os.ReadFile(filepath.Join(h, ".claude", "commands", "switch.md"))
+	if err != nil || !strings.Contains(string(b), "intercom switch $ARGUMENTS") || !strings.Contains(string(b), "600000") {
+		t.Fatalf("unexpected slash command: %s (%v)", b, err)
+	}
+}

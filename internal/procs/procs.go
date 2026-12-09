@@ -89,3 +89,40 @@ func info(pid int) (int, string) {
 	ppid, _ := strconv.Atoi(s[:i])
 	return ppid, strings.TrimSpace(s[i:])
 }
+
+// CallingAgentPID finds an agent ancestor without falling back to a shell PID.
+func CallingAgentPID() int {
+	if pid, err := strconv.Atoi(os.Getenv("CLAUDE_PID")); err == nil && pid > 0 {
+		return pid
+	}
+	for pid := os.Getppid(); pid > 1; {
+		parent, args := info(pid)
+		if isCallingAgent(args) {
+			if strings.Contains(args, " app-server") {
+				if _, parentArgs := info(parent); isAgent(parentArgs, "codex") {
+					return parent
+				}
+			}
+			return pid
+		}
+		pid = parent
+	}
+	return 0
+}
+
+func isCallingAgent(args string) bool {
+	fields := strings.Fields(args)
+	if len(fields) == 0 {
+		return false
+	}
+	name := filepath.Base(fields[0])
+	if name == "node" && len(fields) > 1 {
+		name = strings.TrimSuffix(filepath.Base(fields[1]), ".js")
+	}
+	switch name {
+	case "claude", "codex", "gemini", "opencode", "agy":
+		return true
+	}
+	// Native Claude's binary is named by version rather than by agent.
+	return strings.Contains(fields[0], "/claude/versions/")
+}

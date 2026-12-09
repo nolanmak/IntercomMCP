@@ -39,6 +39,9 @@ Usage:
   intercom sessions [--machine M] [--json]   list sessions you can message
   intercom send <to> <prompt|-> [--wait] [--timeout 30m] [--no-reply] [--ttl 24h]
                [--spawn-agent claude|codex|gemini|opencode --spawn-cwd DIR [--visible] [--spawn-model glm]]
+  intercom ask <target> [--new] [--timeout DUR] [--json] <prompt|->
+  intercom switch [<target>|back] [prompt]    talk to another agent from this session
+  intercom await <id> [--timeout DUR]         wait for a reply
   intercom status <id>                        message status and reply
   intercom inbox [<session>]                  messages waiting for a session
   intercom name <new>                         rename the current session
@@ -101,6 +104,12 @@ func Main(args []string) int {
 		return cmdAutoUpdate(rest)
 	case "send":
 		return cmdSend(rest)
+	case "ask":
+		return cmdAsk(rest)
+	case "switch":
+		return cmdSwitch(rest)
+	case "await":
+		return cmdAwait(rest)
 	case "status":
 		return cmdStatus(rest)
 	case "inbox":

@@ -1,12 +1,13 @@
 // Package hooks implements `intercom hook <agent> <event>` (spec §6.4). A hook
 // never fails the agent: it always exits 0, prints nothing except a Stop block
-// decision, and gives up after 2 s if the daemon is unreachable.
+// decision or /switch context, and gives up after 2 s if the daemon is unreachable.
 package hooks
 
 import (
 	"encoding/json"
 	"io"
 	"os"
+	"strings"
 	"time"
 
 	"github.com/nolanmak/IntercomMCP/internal/procs"
@@ -15,6 +16,10 @@ import (
 
 // Run handles one hook invocation and returns the process exit code (always 0).
 func Run(agent, event string, stdin io.Reader, stdout io.Writer) int {
+	return run(agent, event, stdin, stdout, sockapi.Call)
+}
+
+func run(agent, event string, stdin io.Reader, stdout io.Writer, call func(sockapi.Request, time.Duration) (*sockapi.Response, error)) int {
 	started := time.Now().UnixNano()
 	payload, _ := io.ReadAll(io.LimitReader(stdin, 4<<20))
 	if !json.Valid(payload) {
@@ -39,8 +44,23 @@ func Run(agent, event string, stdin io.Reader, stdout io.Writer) int {
 		Op: sockapi.OpSessionEvent, Caller: caller, Agent: agent, Event: event, Payload: payload,
 		Tmux: os.Getenv("TMUX"), TmuxPan: os.Getenv("TMUX_PANE"), AgentHome: os.Getenv("CODEX_HOME"), HookTime: started,
 	}
-	resp, err := sockapi.Call(req, 2*time.Second)
-	if err != nil || resp == nil || resp.Block == "" {
+	resp, err := call(req, 2*time.Second)
+	if err != nil || resp == nil || !resp.OK {
+		return 0
+	}
+	if event == "UserPromptSubmit" && resp.SwitchTo != "" {
+		var input struct {
+			Prompt string `json:"prompt"`
+		}
+		_ = json.Unmarshal(payload, &input)
+		prompt := strings.TrimSpace(input.Prompt)
+		if prompt != "" && !strings.HasPrefix(prompt, "/switch") && !strings.HasPrefix(prompt, "<intercom-message") {
+			caller.SessionID = resp.SessionID
+			result, err := call(sockapi.Request{Op: sockapi.OpAsk, Caller: caller, To: resp.SwitchTo, Prompt: input.Prompt, Wait: true, WaitS: 840}, 850*time.Second)
+			writeSwitchContext(stdout, resp.SwitchTo, result, err)
+		}
+	}
+	if resp.Block == "" {
 		return 0
 	}
 	out, _ := json.Marshal(map[string]string{"decision": "block", "reason": resp.Block})
@@ -50,6 +70,6 @@ func Run(agent, event string, stdin io.Reader, stdout io.Writer) int {
 	if f, ok := stdout.(*os.File); ok {
 		_ = f.Sync()
 	}
-	_, _ = sockapi.Call(sockapi.Request{Op: sockapi.OpPrinted, ID: resp.BlockID}, 2*time.Second)
+	_, _ = call(sockapi.Request{Op: sockapi.OpPrinted, ID: resp.BlockID}, 2*time.Second)
 	return 0
 }

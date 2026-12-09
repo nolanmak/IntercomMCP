@@ -159,6 +159,7 @@ func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) err
 	run := &headlessRun{cmd: cmd, msgID: m.ID, ready: make(chan struct{})}
 	d.headless[se.SessionID] = run
 	sessionID := se.SessionID
+	initialAsk := se.AskSpawn == m.ID
 	name, agent, thread := se.Name, se.Agent, m.Thread
 	var norm *normalizer
 	if profile(agent).streams {
@@ -233,6 +234,10 @@ func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) err
 				d.turnEnded(cur, text)
 			}
 		}
+		if initialAsk && !run.preempted && (werr != nil || strings.HasPrefix(sessionID, "pending-")) {
+			d.forget(cur, "initial ask could not establish a conversation")
+			return
+		}
 		if cur.State == StateRunningHeadless {
 			cur.State = StateDormant
 		}
@@ -266,9 +271,11 @@ func (d *Daemon) rekeyLocked(oldID, newID string) {
 		d.headless[newID] = run
 	}
 	_, _ = d.st.db.Exec(`UPDATE messages SET party=? WHERE party=?`, newID, oldID)
+	_, _ = d.st.db.Exec(`UPDATE threads SET session_id=? WHERE session_id=?`, newID, oldID)
+	_, _ = d.st.db.Exec(`UPDATE ask_messages SET session_id=? WHERE session_id=?`, newID, oldID)
 	d.ring.alias(oldID, newID)
 	_ = d.st.saveSession(se)
-	if d.transport != nil {
+	if d.transport != nil && !profile(se.Agent).noTools {
 		d.transport.SyncSessions(false, []protocol.SessionInfo{d.info(se)}, []string{oldID})
 	}
 }

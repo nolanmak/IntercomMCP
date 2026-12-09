@@ -262,9 +262,13 @@ func (d *Daemon) nextDeliverable(se *Session) *Msg {
 		return nil
 	}
 	now := d.now().Unix()
-	for _, m := range d.st.queryMsgs(`dir='in' AND party=? AND status=? ORDER BY created, id`, se.SessionID, protocol.StAtDevice) {
+	for _, m := range d.st.queryMsgs(`dir='in' AND party=? AND status=? AND (?='' OR id=?) ORDER BY created, id`, se.SessionID, protocol.StAtDevice, se.AskSpawn, se.AskSpawn) {
 		if m.Expires > 0 && now >= m.Expires {
 			d.expireIn(m)
+			if se.AskSpawn == m.ID {
+				d.forget(se, "initial ask expired")
+				return nil
+			}
 			continue
 		}
 		if m.NotBefore > now || m.ReservedUntil > now {
@@ -272,6 +276,10 @@ func (d *Daemon) nextDeliverable(se *Session) *Msg {
 		}
 		if msg := d.pol.Get().CheckDelivery(policyTarget(se)); msg != "" {
 			d.failIn(m, protocol.RejectedByPolicy, msg)
+			if se.AskSpawn == m.ID {
+				d.forget(se, msg)
+				return nil
+			}
 			continue
 		}
 		return m
@@ -302,7 +310,7 @@ func (d *Daemon) deliverAll() {
 			// A closed Codex TUI often leaves its thread loaded in Codex's
 			// app-server, which then owns it (headless resume fails with
 			// "already has an active writer"); codex queue reaches it there.
-			if profile(se.Agent).queue && m.Env.Spawn == nil && !strings.HasPrefix(se.SessionID, "pending-") {
+			if profile(se.Agent).queue && m.Env.Spawn == nil && d.st.askSession(m.ID) == "" && !strings.HasPrefix(se.SessionID, "pending-") {
 				if err := d.runQueue(se, wrapFor(se.Agent, &m.Env)); err == nil {
 					se.State = StateIdle
 					d.handOver(se, m, false)
@@ -314,8 +322,12 @@ func (d *Daemon) deliverAll() {
 			}
 			if err := d.startHeadless(d, se, m, m.Env.Spawn); err != nil {
 				d.adapterFailed(m, err)
+				if se.AskSpawn == m.ID && m.Attempts >= 3 {
+					d.forget(se, "initial ask could not start")
+				}
 				continue
 			}
+			se.AskSpawn = ""
 			d.handOver(se, m, true)
 			se.State = StateRunningHeadless
 			_ = d.st.saveSession(se)
@@ -514,7 +526,7 @@ func (d *Daemon) replyArrived(env *protocol.Envelope) {
 	if se == nil || out.Party == CLISessionID || !se.live() {
 		return
 	}
-	if d.blockedOn(out.ID) {
+	if d.st.askSession(out.ID) != "" || d.blockedOn(out.ID) {
 		return
 	}
 	in := &Msg{ID: env.ID, Dir: "in", Kind: protocol.KindReply, Env: *env, Status: protocol.StAtDevice, Party: se.SessionID,
@@ -592,6 +604,7 @@ func (d *Daemon) view(id string) *sockapi.MessageView {
 	if out.FailReason != "" {
 		v.Failure = &protocol.Failure{Reason: out.FailReason, Detail: out.FailDetail}
 	}
+	v.SessionID = d.st.askSession(id)
 	if sp := out.Env.Spawn; sp != nil && sp.Visible && out.Spawned != "" && v.Failure == nil {
 		v.Attach = "intercom attach " + out.Spawned[strings.LastIndex(out.Spawned, "/")+1:]
 	}
@@ -630,12 +643,17 @@ func (d *Daemon) waitTerminal(id string, timeout time.Duration) {
 
 func (d *Daemon) handleAwait(req sockapi.Request) *sockapi.Response {
 	d.mu.Lock()
-	ok := d.st.getMsg(req.ID, "out") != nil
+	out := d.st.getMsg(req.ID, "out")
+	ok := out != nil
+	wait := clampWait(req.WaitS)
+	if ok && d.st.askSession(req.ID) != "" {
+		wait = askWait(req.WaitS)
+	}
 	d.mu.Unlock()
 	if !ok {
 		return errResp("no_message", "unknown message id")
 	}
-	d.waitTerminal(req.ID, clampWait(req.WaitS))
+	d.waitTerminal(req.ID, wait)
 	return d.viewResp(req.ID)
 }
 

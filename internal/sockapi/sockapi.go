@@ -21,6 +21,8 @@ const (
 	OpSessionEvent = "session_event"
 	OpPrinted      = "printed"
 	OpSend         = "send"
+	OpAsk          = "ask"
+	OpSwitch       = "switch"
 	OpAwait        = "await"
 	OpStatus       = "status"
 	OpReply        = "reply"
@@ -71,6 +73,10 @@ type Request struct {
 	WaitS     int             `json:"wait_s,omitempty"`
 	Spawn     *protocol.Spawn `json:"spawn,omitempty"`
 	TTLS      int             `json:"ttl_s,omitempty"`
+
+	// ask (cwd is only used for the terminal caller)
+	Cwd string `json:"cwd,omitempty"`
+	New bool   `json:"new,omitempty"`
 
 	// await/status/reply/printed/delivered
 	ID   string `json:"id,omitempty"`
@@ -123,6 +129,7 @@ type MessageView struct {
 	Reply          string            `json:"reply,omitempty"`
 	Failure        *protocol.Failure `json:"failure,omitempty"`
 	SpawnedAddress string            `json:"spawned_address,omitempty"`
+	SessionID      string            `json:"session_id,omitempty"`
 	To             string            `json:"to,omitempty"`
 	// Attach is `intercom attach <name>` for a visible spawn (§8.1).
 	Attach string `json:"attach,omitempty"`
@@ -161,6 +168,8 @@ type Response struct {
 	BlockID   string `json:"block_id,omitempty"`
 	SessionID string `json:"session_id,omitempty"`
 
+	SwitchTo string                 `json:"switch_to,omitempty"`
+	NoMemory bool                   `json:"no_memory,omitempty"`
 	Message  *MessageView           `json:"message,omitempty"`
 	Sessions []protocol.SessionInfo `json:"sessions,omitempty"`
 	Inbox    []InboxItem            `json:"inbox,omitempty"`

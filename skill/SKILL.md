@@ -28,6 +28,16 @@ An address is `name` (this machine), `machine/name`, or `login/machine/name`.
 Write prompts that stand alone: the other session has none of your context. Say exactly what
 to return.
 
+## Ask or switch
+When the user asks to talk to another agent, run `intercom ask <target> "<prompt>"` with a Bash
+timeout of 600000 ms. Print the reply verbatim, prefixed with `<target>:`. Targets are `claude`,
+`codex`, `google`, and `glm`. If the ask is still working, use `intercom await <id>` to get the reply.
+
+In Claude, use `intercom switch <target>` or `/switch <target>` to route subsequent prompts to that
+agent. `/switch back` returns to Claude. `/switch <target> "<prompt>"` sends a single prompt and keeps
+the current setting. Asks and switches to the same target share a conversation in this session
+and folder. Use `intercom ask <target> --new "<prompt>"` to start a fresh conversation.
+
 ## Review with another agent
 To get independent reviews, send the same self-contained request to several sessions with
 `wait: false` (for example a codex session and a claude session, or spawn them), then `await` each id.

@@ -51,7 +51,8 @@ type Config struct {
 	UserID   int64  `toml:"user_id"`
 	Login    string `toml:"login"`
 	// AutoUpdate: nil (unset) means on.
-	AutoUpdate *bool `toml:"auto_update,omitempty"`
+	AutoUpdate *bool    `toml:"auto_update,omitempty"`
+	OwnedRules []string `toml:"owned_rules,omitempty"`
 }
 
 // AutoUpdateEnabled reports whether the scheduled `intercom update` may

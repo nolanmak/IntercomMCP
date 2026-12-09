@@ -67,7 +67,9 @@ type Session struct {
 	SpawnToken    string `json:"spawn_token,omitempty"`
 	SpawnDeadline int64  `json:"spawn_deadline,omitempty"`
 	// Model backend the session runs on (spawn.model); resumes reuse it.
-	Model string `json:"model,omitempty"`
+	Model    string `json:"model,omitempty"`
+	SwitchTo string `json:"switch_to,omitempty"`
+	AskSpawn string `json:"ask_spawn,omitempty"` // initial message for a pending ask thread
 }
 
 func (s *Session) live() bool { return s.State == StateIdle || s.State == StateBusy }
@@ -313,6 +315,8 @@ func (d *Daemon) handle(req sockapi.Request) *sockapi.Response {
 		return d.handleSessionEvent(req)
 	case sockapi.OpPrinted:
 		return d.handlePrinted(req)
+	case sockapi.OpAsk, sockapi.OpSwitch:
+		return d.handleAskSwitch(req)
 	case sockapi.OpSend:
 		return d.handleSend(req)
 	case sockapi.OpAwait:
@@ -395,6 +399,10 @@ func (d *Daemon) serveSubscription(conn net.Conn, r *bufio.Reader, req sockapi.R
 func (d *Daemon) waitFor(id string, timeout time.Duration) {
 	ch := make(chan struct{}, 1)
 	d.mu.Lock()
+	if v := d.view(id); v == nil || v.Done {
+		d.mu.Unlock()
+		return
+	}
 	d.waiters[id] = append(d.waiters[id], ch)
 	d.mu.Unlock()
 	select {
