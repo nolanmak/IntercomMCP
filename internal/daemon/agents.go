@@ -67,7 +67,9 @@ var agents = map[string]*agentProfile{
 	"agy": {
 		noTools: true,
 		permissions: map[string][]string{
-			"default": {"--mode", "plan"}, // headless agy runs tools freely without a mode (S10)
+			// headless agy runs tools freely without a mode (S10); plan mode is read-only
+			// but auto-denies every unlisted shell command, so allow read-only ones.
+			"default": {"--mode", "plan", "--settings", agyReadOnlySettings},
 			"edits":   {"--mode", "accept-edits"},
 			"bypass":  {"--dangerously-skip-permissions"},
 		},
@@ -81,6 +83,9 @@ var agents = map[string]*agentProfile{
 		},
 	},
 }
+
+// agyReadOnlySettings allows read-only shell commands in agy's plan mode.
+const agyReadOnlySettings = `{"permissions":{"allow":["command(ls)","command(cat)","command(head)","command(tail)","command(grep)","command(rg)","command(find)","command(wc)","command(pwd)","command(git status)","command(git log)","command(git diff)","command(git show)"]}}`
 
 // AgentNames lists supported agents.
 func AgentNames() []string { return []string{"claude", "codex", "gemini", "opencode", "agy"} }
