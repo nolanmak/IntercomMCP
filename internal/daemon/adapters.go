@@ -267,6 +267,7 @@ func (d *Daemon) rekeyLocked(oldID, newID string) {
 	}
 	_, _ = d.st.db.Exec(`UPDATE messages SET party=? WHERE party=?`, newID, oldID)
 	d.ring.alias(oldID, newID)
+	d.st.rekeyThreads(oldID, newID)
 	_ = d.st.saveSession(se)
 	if d.transport != nil {
 		d.transport.SyncSessions(false, []protocol.SessionInfo{d.info(se)}, []string{oldID})

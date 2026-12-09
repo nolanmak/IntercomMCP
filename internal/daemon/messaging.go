@@ -302,7 +302,9 @@ func (d *Daemon) deliverAll() {
 			// A closed Codex TUI often leaves its thread loaded in Codex's
 			// app-server, which then owns it (headless resume fails with
 			// "already has an active writer"); codex queue reaches it there.
-			if profile(se.Agent).queue && m.Env.Spawn == nil && !strings.HasPrefix(se.SessionID, "pending-") {
+			// Only for sessions that ran interactively: a headless-only thread isn't
+			// loaded in an app-server, and codex queue would accept it and never run it.
+			if profile(se.Agent).queue && m.Env.Spawn == nil && !strings.HasPrefix(se.SessionID, "pending-") && se.Origin != "spawned" {
 				if err := d.runQueue(se, wrapFor(se.Agent, &m.Env)); err == nil {
 					se.State = StateIdle
 					d.handOver(se, m, false)
@@ -514,8 +516,8 @@ func (d *Daemon) replyArrived(env *protocol.Envelope) {
 	if se == nil || out.Party == CLISessionID || !se.live() {
 		return
 	}
-	if d.blockedOn(out.ID) {
-		return
+	if d.blockedOn(out.ID) || d.st.isAsk(out.ID) {
+		return // ask replies are kept for status/await only (§8.5)
 	}
 	in := &Msg{ID: env.ID, Dir: "in", Kind: protocol.KindReply, Env: *env, Status: protocol.StAtDevice, Party: se.SessionID,
 		Thread: env.Thread, NotBefore: d.now().Add(replyGrace).Unix(), Expires: env.Expiry().Unix()}
