@@ -89,17 +89,19 @@ type Transport interface {
 
 // Daemon is the running daemon.
 type Daemon struct {
-	mu        sync.Mutex
-	cfg       *config.Config
-	st        *store
-	pol       *policy.Loader
-	sessions  map[string]*Session
-	subs      map[int]*subscriber // by agent pid
-	waiters   map[string][]chan struct{}
-	headless  map[string]*headlessRun // by session id
-	ring      *watchRing              // watch events (§7.12)
-	opencode  map[string]*ocInstance  // attached OpenCode servers by URL
-	transport Transport
+	mu              sync.Mutex
+	cfg             *config.Config
+	interfaceConfig *config.Config
+	interfaceMtime  time.Time
+	st              *store
+	pol             *policy.Loader
+	sessions        map[string]*Session
+	subs            map[int]*subscriber // by agent pid
+	waiters         map[string][]chan struct{}
+	headless        map[string]*headlessRun // by session id
+	ring            *watchRing              // watch events (§7.12)
+	opencode        map[string]*ocInstance  // attached OpenCode servers by URL
+	transport       Transport
 	// TransportFactory builds the hub transport from the config (nil = not signed in).
 	TransportFactory func(cfg *config.Config) Transport
 	kick             chan struct{}

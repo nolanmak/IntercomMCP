@@ -177,7 +177,7 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 				_ = d.st.putMsg(m)
 				se.LastActivity = now
 				_ = d.st.saveSession(se)
-				return &sockapi.Response{OK: true, Block: wrapFor(se.Agent, &m.Env), BlockID: m.ID, SessionID: se.SessionID}
+				return &sockapi.Response{OK: true, Block: d.wrapFor(se.Agent, &m.Env), BlockID: m.ID, SessionID: se.SessionID}
 			}
 		}
 	case "SessionEnd":
@@ -393,7 +393,7 @@ func (d *Daemon) availableAdapters(se *Session) []string {
 	var out []string
 	switch se.State {
 	case StateIdle, StateBusy:
-		if sub := d.subs[se.AgentPID]; sub != nil && sub.channel {
+		if sub := d.subs[se.AgentPID]; sub != nil && sub.channel && d.interfaceFor(se.Agent) != "cli" {
 			if se.Agent == "claude" {
 				out = append(out, "claude-channel")
 			} else {

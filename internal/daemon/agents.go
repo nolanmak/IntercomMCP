@@ -4,10 +4,13 @@ import (
 	"bytes"
 	"encoding/json"
 	"fmt"
-	"github.com/nolanmak/IntercomMCP/internal/protocol"
 	"os"
 	"os/exec"
 	"strings"
+	"time"
+
+	"github.com/nolanmak/IntercomMCP/internal/config"
+	"github.com/nolanmak/IntercomMCP/internal/protocol"
 )
 
 // agentProfile describes how intercom works with one agent CLI (spec §6.7).
@@ -340,11 +343,32 @@ func footerFor(agent string) string {
 	return toolsFooter
 }
 
+// interfaceFor reloads delivery settings after a config.toml edit. The daemon
+// lock protects the cached settings alongside the delivery state.
+func (d *Daemon) interfaceFor(agent string) string {
+	st, err := os.Stat(config.ConfigPath())
+	if os.IsNotExist(err) {
+		d.interfaceConfig = nil
+		d.interfaceMtime = time.Time{}
+	} else if err == nil && !st.ModTime().Equal(d.interfaceMtime) {
+		if cfg, err := config.Load(); err == nil {
+			d.interfaceConfig, d.interfaceMtime = cfg, st.ModTime()
+		}
+	}
+	if d.interfaceConfig == nil {
+		return "mcp"
+	}
+	return d.interfaceConfig.InterfaceFor(agent)
+}
+
 // wrapFor wraps a message for a receiving agent (§7.8).
-func wrapFor(agent string, e *protocol.Envelope) string {
+func (d *Daemon) wrapFor(agent string, e *protocol.Envelope) string {
 	w := protocol.Wrap(e)
-	if f := footerFor(agent); f != toolsFooter {
-		w = strings.Replace(w, toolsFooter, f, 1)
+	if body, ok := strings.CutSuffix(w, toolsFooter); ok {
+		if d.interfaceFor(agent) == "cli" {
+			return body + "Reply with intercom agent reply (it reads stdin), or end your turn and your final message is sent back automatically."
+		}
+		return body + footerFor(agent)
 	}
 	return w
 }

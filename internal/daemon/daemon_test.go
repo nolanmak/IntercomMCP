@@ -393,3 +393,31 @@ func TestDuplicateTurnStartIgnored(t *testing.T) {
 		t.Fatalf("got %+v", st)
 	}
 }
+
+func TestWrapperReloadsInterface(t *testing.T) {
+	d, _ := newTestDaemon(t)
+	defer d.st.db.Close()
+	env := &protocol.Envelope{WantReply: true, Body: toolsFooter}
+	cfg := &config.Config{}
+	for i, mode := range []string{"mcp", "cli", "mcp", ""} {
+		if mode == "" {
+			if err := os.Remove(config.ConfigPath()); err != nil {
+				t.Fatal(err)
+			}
+		} else {
+			cfg.Interface = map[string]string{"claude": mode}
+			if err := cfg.Save(); err != nil {
+				t.Fatal(err)
+			}
+			stamp := time.Unix(int64(i+1), 0)
+			if err := os.Chtimes(config.ConfigPath(), stamp, stamp); err != nil {
+				t.Fatal(err)
+			}
+		}
+		wrapped := d.wrapFor("claude", env)
+		if strings.Contains(wrapped, "intercom agent reply") != (mode == "cli") ||
+			!strings.Contains(wrapped, "\n"+toolsFooter+"\n</intercom-message>") {
+			t.Fatalf("wrapper after %q: %s", mode, wrapped)
+		}
+	}
+}

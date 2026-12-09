@@ -43,6 +43,12 @@ intercom doctor         # check everything
 
 `setup` edits `~/.claude/settings.json` and `~/.codex/config.toml` (backups are written next to them as `*.intercom-backup`) and registers the MCP server with `claude mcp add --scope user`.
 
+Claude uses MCP by default. After the agent CLI commands are installed, switch with
+`intercom interface cli claude` and restart Claude with `claude`. CLI mode receives through the
+stop hook or tmux, so idle channel push is off. Switch back with `intercom interface mcp claude`
+and restart with `ic-claude`. Plain `setup` uses the saved selection, and `setup --interface`
+sets it for the agents being configured. Codex CLI mode is gated on S9's socket and skill checks.
+
 Two one-time steps it can't do for you:
 
 - **Claude:** start sessions with `ic-claude` (installed by setup) instead of `claude` so messages reach a session even while it's idle. It runs Claude with intercom's development channel; confirm the warning once. Plain `claude` sessions still receive messages, at the end of their next turn.

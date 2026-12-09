@@ -305,7 +305,7 @@ func (d *Daemon) deliverAll() {
 			// Only for sessions that ran interactively: a headless-only thread isn't
 			// loaded in an app-server, and codex queue would accept it and never run it.
 			if profile(se.Agent).queue && m.Env.Spawn == nil && !strings.HasPrefix(se.SessionID, "pending-") && se.Origin != "spawned" {
-				if err := d.runQueue(se, wrapFor(se.Agent, &m.Env)); err == nil {
+				if err := d.runQueue(se, d.wrapFor(se.Agent, &m.Env)); err == nil {
 					se.State = StateIdle
 					d.handOver(se, m, false)
 					continue
@@ -325,9 +325,9 @@ func (d *Daemon) deliverAll() {
 			continue
 		}
 		// idle live session: push adapters in order (§7.3).
-		text := wrapFor(se.Agent, &m.Env)
+		text := d.wrapFor(se.Agent, &m.Env)
 		switch {
-		case d.subs[se.AgentPID] != nil && d.subs[se.AgentPID].channel:
+		case d.subs[se.AgentPID] != nil && d.subs[se.AgentPID].channel && d.interfaceFor(se.Agent) != "cli":
 			sub := d.subs[se.AgentPID]
 			m.ReservedUntil = d.now().Unix() + 10
 			_ = d.st.putMsg(m)

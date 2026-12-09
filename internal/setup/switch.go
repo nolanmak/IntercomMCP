@@ -104,7 +104,7 @@ func removeClaudeSwitch() error {
 	var keep []any
 	for _, a := range allow {
 		s, _ := a.(string)
-		if cfg != nil && slices.Contains(cfg.OwnedRules, s) {
+		if cfg != nil && slices.Contains(claudeSwitchRules, s) && slices.Contains(cfg.OwnedRules, s) {
 			continue
 		}
 		keep = append(keep, a)
