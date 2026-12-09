@@ -128,3 +128,42 @@ func TestUpdateAgentDefinitions(t *testing.T) {
 		t.Fatalf("systemd:\n%s\n%s", svc, timer)
 	}
 }
+
+func TestClaudeSwitchInstall(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	t.Setenv("INTERCOM_HOME", filepath.Join(h, ".intercom"))
+	_ = os.MkdirAll(filepath.Join(h, ".claude"), 0o755)
+	user := `{"permissions":{"allow":["Bash(intercom ask:*)","Bash(git status)"]}}`
+	_ = os.WriteFile(filepath.Join(h, ".claude", "settings.json"), []byte(user), 0o600)
+	if err := installClaudeHooks("/bin/intercom"); err != nil {
+		t.Fatal(err)
+	}
+	if err := installClaudeSwitch("/bin/intercom"); err != nil {
+		t.Fatal(err)
+	}
+	b, _ := os.ReadFile(filepath.Join(h, ".claude", "settings.json"))
+	s := string(b)
+	if !strings.Contains(s, `"Bash(intercom switch:*)"`) || strings.Count(s, `"Bash(intercom ask:*)"`) != 1 {
+		t.Fatalf("allow rules:\n%s", s)
+	}
+	var st map[string]any
+	_ = json.Unmarshal(b, &st)
+	ups := st["hooks"].(map[string]any)["UserPromptSubmit"].([]any)
+	timeout := ups[0].(map[string]any)["hooks"].([]any)[0].(map[string]any)["timeout"]
+	if timeout != float64(900) {
+		t.Fatalf("UserPromptSubmit timeout %v", timeout)
+	}
+	cmd, err := os.ReadFile(filepath.Join(h, ".claude", "commands", "switch.md"))
+	if err != nil || !strings.Contains(string(cmd), `intercom switch "$ARGUMENTS"`) || !strings.Contains(string(cmd), "Bash(intercom switch:*)") {
+		t.Fatalf("switch.md: %s %v", cmd, err)
+	}
+	// Removing: only the rule intercom added goes; the user's own ask rule stays.
+	if err := removeClaudeSwitch(); err != nil {
+		t.Fatal(err)
+	}
+	b, _ = os.ReadFile(filepath.Join(h, ".claude", "settings.json"))
+	if strings.Contains(string(b), "intercom switch") || !strings.Contains(string(b), "intercom ask") || !strings.Contains(string(b), "git status") {
+		t.Fatalf("after remove:\n%s", b)
+	}
+}

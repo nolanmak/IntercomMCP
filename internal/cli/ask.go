@@ -79,6 +79,15 @@ func cmdAsk(args []string) int {
 	return finishWait(target, resp.Message, *timeout, *asJSON)
 }
 
+// askPrefixed is a one-off /switch message: like ask, with the answer labelled.
+func askPrefixed(args []string) int {
+	labelReplies = true
+	return cmdAsk(args)
+}
+
+// labelReplies prefixes printed answers with "<target>: " (one-off /switch).
+var labelReplies bool
+
 // finishWait waits for a message's reply and prints it (ask and await).
 func finishWait(target string, v *sockapi.MessageView, timeout time.Duration, asJSON bool) int {
 	deadline := time.Now().Add(timeout)
@@ -109,6 +118,8 @@ func finishWait(target string, v *sockapi.MessageView, timeout time.Duration, as
 		if asJSON {
 			b, _ := json.Marshal(map[string]string{"target": target, "reply": cleanReply(v.Reply), "id": v.ID, "session": v.SpawnedAddress})
 			fmt.Println(string(b))
+		} else if labelReplies {
+			fmt.Printf("%s: %s\n", target, cleanReply(v.Reply))
 		} else {
 			fmt.Println(cleanReply(v.Reply))
 		}

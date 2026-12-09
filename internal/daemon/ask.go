@@ -121,3 +121,52 @@ func (d *Daemon) askSend(caller *Session, callerKey, target, agent, model, cwd s
 	d.poke()
 	return env.ID, nil
 }
+
+// handleSwitch sets, shows or clears the caller session's switch target (D32).
+// The answer's Address is the target now in effect ("" = none).
+func (d *Daemon) handleSwitch(req sockapi.Request) *sockapi.Response {
+	d.mu.Lock()
+	defer d.mu.Unlock()
+	se := d.caller(req.Caller)
+	if se == nil {
+		return errResp("no_session", "switch works inside an agent session")
+	}
+	if !profile(se.Agent).promptHook {
+		return errResp("unsupported", "/switch isn't available in "+se.Agent+" sessions yet; use intercom ask")
+	}
+	target := strings.ToLower(strings.TrimSpace(req.Target))
+	switch {
+	case target == "":
+	case target == "back":
+		se.SwitchTo = ""
+	default:
+		t, ok := askTargets[target]
+		if !ok {
+			return errResp("bad_target", "unknown target "+req.Target+"; use one of "+strings.Join(AskTargets(), ", ")+" or back")
+		}
+		if t.agent == se.Agent && t.model == se.Model {
+			se.SwitchTo = "" // switching to yourself means back
+		} else {
+			se.SwitchTo = target
+		}
+	}
+	_ = d.st.saveSession(se)
+	return &sockapi.Response{OK: true, Address: se.SwitchTo}
+}
+
+// switchFor says whether a UserPromptSubmit should be forwarded (D32): only the
+// user's own typed messages, never /switch commands, intercom deliveries or our
+// own hand-over. Caller holds mu; call before the event changes the slot.
+func switchFor(se *Session, prompt string) string {
+	if se == nil || se.SwitchTo == "" {
+		return ""
+	}
+	p := strings.TrimSpace(prompt)
+	if strings.HasPrefix(p, "/switch") || strings.HasPrefix(p, "<intercom-message") {
+		return ""
+	}
+	if se.InFlight != "" && !se.TurnStarted {
+		return ""
+	}
+	return se.SwitchTo
+}
