@@ -89,3 +89,39 @@ func info(pid int) (int, string) {
 	ppid, _ := strconv.Atoi(s[:i])
 	return ppid, strings.TrimSpace(s[i:])
 }
+
+// FindAgent walks up from the parent process to the nearest process whose
+// basename is exactly an agent (claude, codex, gemini, opencode, agy, or an
+// npm/native install of one) and returns its pid, or 0 if there is none. It
+// never falls back to the parent pid (§8.5 caller resolution).
+func FindAgent() int {
+	pid := os.Getppid()
+	for i := 0; i < 12 && pid > 1; i++ {
+		ppid, args := info(pid)
+		if exactAgent(args) {
+			if strings.Contains(args, " app-server") {
+				if _, pargs := info(ppid); ppid > 1 && exactAgent(pargs) {
+					return ppid
+				}
+			}
+			return pid
+		}
+		pid = ppid
+	}
+	return 0
+}
+
+func exactAgent(args string) bool {
+	fields := strings.Fields(args)
+	if len(fields) == 0 {
+		return false
+	}
+	names := map[string]bool{"claude": true, "codex": true, "gemini": true, "opencode": true, "agy": true}
+	if names[filepath.Base(fields[0])] {
+		return true
+	}
+	if len(fields) > 1 && filepath.Base(fields[0]) == "node" && names[strings.TrimSuffix(filepath.Base(fields[1]), ".js")] {
+		return true
+	}
+	return strings.Contains(fields[0], "/claude/versions/")
+}

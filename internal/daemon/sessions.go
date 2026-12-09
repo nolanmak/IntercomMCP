@@ -304,6 +304,7 @@ func (d *Daemon) forget(se *Session, why string) {
 	}
 	se.State = StateForgotten
 	se.ForgottenAt = d.now().Unix()
+	d.st.dropThreadsFor(se.SessionID)
 	se.AgentPID = 0
 	_ = d.st.saveSession(se)
 	d.syncSession(se)

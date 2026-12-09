@@ -37,6 +37,7 @@ const (
 	OpReload       = "reload"
 	OpAttach       = "attach" // an agent server to follow (OpenCode)
 	OpWatch        = "watch"  // long-lived watch connection (§6.2, §7.12)
+	OpAsk          = "ask"    // ask another agent (§8.5)
 )
 
 // Caller identifies who is asking: a session id, an agent pid, or neither
@@ -85,6 +86,12 @@ type Request struct {
 
 	// subscribe
 	Channel bool `json:"channel,omitempty"`
+
+	// ask (§8.5): Target is claude|codex|google|glm; Cwd is the cli caller's folder;
+	// Name carries the cli caller's tty; New drops the thread first.
+	Target string `json:"target,omitempty"`
+	Cwd    string `json:"cwd,omitempty"`
+	New    bool   `json:"new,omitempty"`
 
 	// watch (§7.12): Session is a §5 ref; Backfill nil means true.
 	Session  string `json:"session,omitempty"`

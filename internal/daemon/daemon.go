@@ -339,6 +339,8 @@ func (d *Daemon) handle(req sockapi.Request) *sockapi.Response {
 		return d.handleReload()
 	case sockapi.OpAttach:
 		return d.handleAttach(req)
+	case sockapi.OpAsk:
+		return d.handleAsk(req)
 	}
 	return errResp("bad_op", "unknown op "+req.Op)
 }
