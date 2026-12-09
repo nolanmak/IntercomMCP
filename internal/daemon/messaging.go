@@ -305,7 +305,7 @@ func (d *Daemon) deliverAll() {
 			// Only for sessions that ran interactively: a headless-only thread isn't
 			// loaded in an app-server, and codex queue would accept it and never run it.
 			if profile(se.Agent).queue && m.Env.Spawn == nil && !strings.HasPrefix(se.SessionID, "pending-") && se.Origin != "spawned" {
-				if err := d.runQueue(se, d.wrapFor(se.Agent, &m.Env)); err == nil {
+				if err := d.runQueue(se, d.wrapMessage(se.Agent, m)); err == nil {
 					se.State = StateIdle
 					d.handOver(se, m, false)
 					continue
@@ -325,7 +325,7 @@ func (d *Daemon) deliverAll() {
 			continue
 		}
 		// idle live session: push adapters in order (§7.3).
-		text := d.wrapFor(se.Agent, &m.Env)
+		text := d.wrapMessage(se.Agent, m)
 		switch {
 		case d.subs[se.AgentPID] != nil && d.subs[se.AgentPID].channel && d.interfaceFor(se.Agent) != "cli":
 			sub := d.subs[se.AgentPID]
@@ -606,6 +606,9 @@ func (d *Daemon) viewResp(id string) *sockapi.Response {
 	v := d.view(id)
 	if v == nil {
 		return errResp("no_message", "unknown message id")
+	}
+	if v.Done && d.st.isAsk(id) {
+		v.Activity = renderActivity(d.ring.snapshot(), id)
 	}
 	if v.Status == protocol.StReplied {
 		d.collectReply(id)

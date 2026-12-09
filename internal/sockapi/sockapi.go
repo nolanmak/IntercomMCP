@@ -90,9 +90,10 @@ type Request struct {
 
 	// ask (§8.5): Target is claude|codex|google|glm; Cwd is the cli caller's folder;
 	// Name carries the cli caller's tty; New drops the thread first.
-	Target string `json:"target,omitempty"`
-	Cwd    string `json:"cwd,omitempty"`
-	New    bool   `json:"new,omitempty"`
+	Target    string `json:"target,omitempty"`
+	Cwd       string `json:"cwd,omitempty"`
+	New       bool   `json:"new,omitempty"`
+	SwitchAsk bool   `json:"switch_ask,omitempty"`
 
 	// watch (§7.12): Session is a §5 ref; Backfill nil means true.
 	Session  string `json:"session,omitempty"`
@@ -129,6 +130,7 @@ type MessageView struct {
 	Status         string            `json:"status"`
 	Done           bool              `json:"done"`
 	Reply          string            `json:"reply,omitempty"`
+	Activity       string            `json:"activity,omitempty"`
 	Failure        *protocol.Failure `json:"failure,omitempty"`
 	SpawnedAddress string            `json:"spawned_address,omitempty"`
 	To             string            `json:"to,omitempty"`

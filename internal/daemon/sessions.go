@@ -23,6 +23,7 @@ const CLISessionID = "cli"
 // hookPayload is the subset of Claude/Codex hook JSON we use.
 type hookPayload struct {
 	SessionID            string `json:"session_id"`
+	PermissionMode       string `json:"permission_mode"`
 	TranscriptPath       string `json:"transcript_path"`
 	Cwd                  string `json:"cwd"`
 	Source               string `json:"source"`
@@ -117,12 +118,12 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 			se.TmuxSocket, se.TmuxPane = parseTmux(req.Tmux), req.TmuxPan
 		}
 		se.AgentHome = req.AgentHome
+		se.PermissionMode = orStr(p.PermissionMode, se.PermissionMode)
 		if fi, err := os.Stat(se.TranscriptPath); err == nil {
 			se.TranscriptOff = fi.Size()
 		}
 	case "UserPromptSubmit":
 		se = d.ensure(se, req, p)
-		switchTo = switchFor(se, p.Prompt)
 		// Hooks run as separate processes and can arrive out of order under
 		// load; a turn start older than the last applied turn end is stale.
 		if req.HookTime > 0 && req.HookTime < se.LastEndHook {
@@ -136,6 +137,9 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 			d.logf("session %s: ignoring duplicate UserPromptSubmit", se.Name)
 			break
 		}
+		se.PermissionMode = orStr(p.PermissionMode, se.PermissionMode)
+		se.TranscriptPath = orStr(p.TranscriptPath, se.TranscriptPath)
+		switchTo = switchFor(se, p.Prompt)
 		se.LastStartHook = req.HookTime
 		if se.InFlight != "" {
 			if !se.TurnStarted {
@@ -177,7 +181,7 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 				_ = d.st.putMsg(m)
 				se.LastActivity = now
 				_ = d.st.saveSession(se)
-				return &sockapi.Response{OK: true, Block: d.wrapFor(se.Agent, &m.Env), BlockID: m.ID, SessionID: se.SessionID}
+				return &sockapi.Response{OK: true, Block: d.wrapMessage(se.Agent, m), BlockID: m.ID, SessionID: se.SessionID}
 			}
 		}
 	case "SessionEnd":

@@ -3,6 +3,7 @@ package daemon
 import (
 	"database/sql"
 	"encoding/json"
+	"fmt"
 	"time"
 
 	"github.com/nolanmak/IntercomMCP/internal/protocol"
@@ -44,9 +45,10 @@ CREATE TABLE IF NOT EXISTS hub_status_seen (id TEXT PRIMARY KEY, created INTEGER
 CREATE TABLE IF NOT EXISTS threads (
   caller TEXT NOT NULL, target TEXT NOT NULL, cwd TEXT NOT NULL,
   session_id TEXT NOT NULL, created INTEGER NOT NULL, last_used INTEGER NOT NULL,
+  history_off INTEGER NOT NULL DEFAULT 0,
   PRIMARY KEY (caller, target, cwd)
 );
-CREATE TABLE IF NOT EXISTS asks (id TEXT PRIMARY KEY, created INTEGER NOT NULL);
+CREATE TABLE IF NOT EXISTS asks (id TEXT PRIMARY KEY, created INTEGER NOT NULL, permission_mode TEXT NOT NULL DEFAULT '');
 `
 
 // Msg is one row of the messages table.
@@ -84,7 +86,22 @@ func openStore(path string) (*store, error) {
 	}
 	db.SetMaxOpenConns(1)
 	if _, err := db.Exec(schema); err != nil {
+		_ = db.Close()
 		return nil, err
+	}
+	for _, column := range []struct{ table, name, definition string }{
+		{"threads", "history_off", "INTEGER NOT NULL DEFAULT 0"},
+		{"asks", "permission_mode", "TEXT NOT NULL DEFAULT ''"},
+	} {
+		var exists bool
+		err := db.QueryRow(`SELECT EXISTS(SELECT 1 FROM pragma_table_info(?) WHERE name=?)`, column.table, column.name).Scan(&exists)
+		if err == nil && !exists {
+			_, err = db.Exec("ALTER TABLE " + column.table + " ADD COLUMN " + column.name + " " + column.definition)
+		}
+		if err != nil {
+			_ = db.Close()
+			return nil, fmt.Errorf("migrate %s.%s: %w", column.table, column.name, err)
+		}
 	}
 	return &store{db: db}, nil
 }
@@ -144,12 +161,16 @@ func b2i(b bool) int {
 }
 
 func (s *store) putMsg(m *Msg) error {
+	return putMsg(s.db.Exec, m)
+}
+
+func putMsg(exec func(string, ...any) (sql.Result, error), m *Msg) error {
 	env, _ := json.Marshal(m.Env)
 	m.Updated = time.Now().Unix()
 	if m.Created == 0 {
 		m.Created = m.Updated
 	}
-	_, err := s.db.Exec(`INSERT INTO messages(`+msgCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
+	_, err := exec(`INSERT INTO messages(`+msgCols+`) VALUES(?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?,?)
 	  ON CONFLICT(id,dir) DO UPDATE SET kind=excluded.kind, env=excluded.env, status=excluded.status,
 	  fail_reason=excluded.fail_reason, fail_detail=excluded.fail_detail, party=excluded.party, thread=excluded.thread,
 	  want_reply=excluded.want_reply, wait=excluded.wait, reply=excluded.reply, replied_explicit=excluded.replied_explicit,
@@ -199,25 +220,36 @@ func (s *store) purge(before int64) {
 	_, _ = s.db.Exec(`DELETE FROM asks WHERE created < ?`, before)
 }
 
-// threadSession returns the session of an ask thread, or "".
-func (s *store) threadSession(caller, target, cwd string) string {
-	var id string
-	_ = s.db.QueryRow(`SELECT session_id FROM threads WHERE caller=? AND target=? AND cwd=?`, caller, target, cwd).Scan(&id)
-	return id
+// thread returns the target session and transcript byte offset for an ask thread.
+func (s *store) thread(caller, target, cwd string) (id string, historyOff int64) {
+	_ = s.db.QueryRow(`SELECT session_id,history_off FROM threads WHERE caller=? AND target=? AND cwd=?`,
+		caller, target, cwd).Scan(&id, &historyOff)
+	return
 }
 
-func (s *store) putThread(caller, target, cwd, sessionID string, now int64) {
-	_, _ = s.db.Exec(`INSERT INTO threads(caller,target,cwd,session_id,created,last_used) VALUES(?,?,?,?,?,?)
-	  ON CONFLICT(caller,target,cwd) DO UPDATE SET session_id=excluded.session_id, last_used=excluded.last_used`,
-		caller, target, cwd, sessionID, now, now)
-}
-
-func (s *store) touchThread(caller, target, cwd string, now int64) {
-	_, _ = s.db.Exec(`UPDATE threads SET last_used=? WHERE caller=? AND target=? AND cwd=?`, now, caller, target, cwd)
-}
-
-func (s *store) dropThread(caller, target, cwd string) {
-	_, _ = s.db.Exec(`DELETE FROM threads WHERE caller=? AND target=? AND cwd=?`, caller, target, cwd)
+// queueAsk commits both message rows and advances the cursor together, so a
+// restart cannot skip transcript records whose prompt was never queued.
+func (s *store) queueAsk(out, in *Msg, caller, target, cwd string, now, historyOff int64, mode string) error {
+	tx, err := s.db.Begin()
+	if err != nil {
+		return err
+	}
+	defer tx.Rollback()
+	if err := putMsg(tx.Exec, out); err != nil {
+		return err
+	}
+	if err := putMsg(tx.Exec, in); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO asks(id,created,permission_mode) VALUES(?,?,?)`, out.ID, now, mode); err != nil {
+		return err
+	}
+	if _, err := tx.Exec(`INSERT INTO threads(caller,target,cwd,session_id,created,last_used,history_off) VALUES(?,?,?,?,?,?,?)
+	  ON CONFLICT(caller,target,cwd) DO UPDATE SET session_id=excluded.session_id, last_used=excluded.last_used,
+	  history_off=excluded.history_off`, caller, target, cwd, in.Party, now, now, historyOff); err != nil {
+		return err
+	}
+	return tx.Commit()
 }
 
 func (s *store) dropThreadsFor(sessionID string) {
@@ -228,8 +260,10 @@ func (s *store) rekeyThreads(oldID, newID string) {
 	_, _ = s.db.Exec(`UPDATE threads SET session_id=? WHERE session_id=?`, newID, oldID)
 }
 
-func (s *store) markAsk(id string, now int64) {
-	_, _ = s.db.Exec(`INSERT OR IGNORE INTO asks(id, created) VALUES(?,?)`, id, now)
+func (s *store) askPermission(id string) string {
+	var mode string
+	_ = s.db.QueryRow(`SELECT permission_mode FROM asks WHERE id=?`, id).Scan(&mode)
+	return mode
 }
 
 func (s *store) isAsk(id string) bool {

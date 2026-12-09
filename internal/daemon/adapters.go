@@ -135,11 +135,12 @@ func (d *Daemon) runStarted(se *Session, m *Msg) {
 // Caller holds mu; the process finishes asynchronously.
 func startHeadlessRun(d *Daemon, se *Session, m *Msg, spawn *protocol.Spawn) error {
 	pol := d.pol.Get()
-	perm, err := permissionArgs(se.Agent, pol.HeadlessPermissionMode)
+	mode := orStr(d.st.askPermission(m.ID), pol.HeadlessPermissionMode)
+	perm, err := permissionArgs(se.Agent, mode)
 	if err != nil {
 		return err
 	}
-	h, err := headlessCommand(se, spawn != nil, perm, d.wrapFor(se.Agent, &m.Env))
+	h, err := headlessCommand(se, spawn != nil, perm, d.wrapMessage(se.Agent, m))
 	if err != nil {
 		return err
 	}

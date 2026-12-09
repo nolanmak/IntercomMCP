@@ -43,6 +43,7 @@ type Session struct {
 	AgentPID       int    `json:"agent_pid"`
 	TmuxSocket     string `json:"tmux_socket,omitempty"`
 	TmuxPane       string `json:"tmux_pane,omitempty"`
+	PermissionMode string `json:"permission_mode,omitempty"`
 	TranscriptPath string `json:"transcript_path,omitempty"`
 	AgentHome      string `json:"agent_home,omitempty"`   // CODEX_HOME for Codex sessions
 	AgentURL       string `json:"agent_url,omitempty"`    // OpenCode server URL

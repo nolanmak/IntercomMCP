@@ -42,7 +42,9 @@ func ttyName() string {
 }
 
 // cmdAsk runs `intercom ask <target> [--new] [--timeout DUR] [--json] <prompt|->`.
-func cmdAsk(args []string) int {
+func cmdAsk(args []string) int { return ask(args, false) }
+
+func ask(args []string, switched bool) int {
 	fs := flag.NewFlagSet("ask", flag.ContinueOnError)
 	fresh := fs.Bool("new", false, "start a new conversation with this target")
 	timeout := fs.Duration("timeout", 10*time.Minute, "how long to wait for the answer")
@@ -57,7 +59,7 @@ func cmdAsk(args []string) int {
 		prompt = string(b)
 	}
 	cwd, _ := os.Getwd()
-	req := sockapi.Request{Op: sockapi.OpAsk, Caller: askCaller(), Target: target, Prompt: prompt, New: *fresh, Cwd: cwd, Name: ttyName(), WaitS: 50}
+	req := sockapi.Request{Op: sockapi.OpAsk, Caller: askCaller(), Target: target, Prompt: prompt, New: *fresh, SwitchAsk: switched, Cwd: cwd, Name: ttyName(), WaitS: 50}
 	resp, err := sockapi.Call(req, 90*time.Second)
 	if err != nil {
 		fmt.Fprintln(os.Stderr, err)
@@ -76,20 +78,11 @@ func cmdAsk(args []string) int {
 	if resp.Info != nil && resp.Info["no_memory"] == true {
 		fmt.Fprintln(os.Stderr, "(no memory: resume_dormant is off)")
 	}
-	return finishWait(target, resp.Message, *timeout, *asJSON)
+	return finishWait(target, resp.Message, *timeout, *asJSON, switched)
 }
-
-// askPrefixed is a one-off /switch message: like ask, with the answer labelled.
-func askPrefixed(args []string) int {
-	labelReplies = true
-	return cmdAsk(args)
-}
-
-// labelReplies prefixes printed answers with "<target>: " (one-off /switch).
-var labelReplies bool
 
 // finishWait waits for a message's reply and prints it (ask and await).
-func finishWait(target string, v *sockapi.MessageView, timeout time.Duration, asJSON bool) int {
+func finishWait(target string, v *sockapi.MessageView, timeout time.Duration, asJSON, switched bool) int {
 	deadline := time.Now().Add(timeout)
 	for !v.Done && time.Now().Before(deadline) {
 		left := int(time.Until(deadline).Seconds())
@@ -118,10 +111,13 @@ func finishWait(target string, v *sockapi.MessageView, timeout time.Duration, as
 		if asJSON {
 			b, _ := json.Marshal(map[string]string{"target": target, "reply": cleanReply(v.Reply), "id": v.ID, "session": v.SpawnedAddress})
 			fmt.Println(string(b))
-		} else if labelReplies {
+		} else if switched {
 			fmt.Printf("%s: %s\n", target, cleanReply(v.Reply))
 		} else {
 			fmt.Println(cleanReply(v.Reply))
+		}
+		if switched && !asJSON && v.Activity != "" {
+			fmt.Println("\n" + v.Activity)
 		}
 		return 0
 	default:
@@ -148,5 +144,5 @@ func cmdAwait(args []string) int {
 		fmt.Fprintln(os.Stderr, "error:", r.Error)
 		return 1
 	}
-	return finishWait("reply", r.Message, *timeout, *asJSON)
+	return finishWait("reply", r.Message, *timeout, *asJSON, false)
 }

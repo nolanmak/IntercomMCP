@@ -333,12 +333,14 @@ func AgentCapabilities() map[string][2]bool {
 	return out
 }
 
+const autoReplyFooter = "End your turn; your final message is sent back automatically."
+
 const toolsFooter = "Reply with the intercom `reply` tool, or end your turn and your final message is sent back automatically."
 
 // footerFor is the §7.8 wrapper footer for a receiving agent.
 func footerFor(agent string) string {
 	if profile(agent).noTools {
-		return "End your turn; your final message is sent back automatically."
+		return autoReplyFooter
 	}
 	return toolsFooter
 }
@@ -371,4 +373,12 @@ func (d *Daemon) wrapFor(agent string, e *protocol.Envelope) string {
 		return body + footerFor(agent)
 	}
 	return w
+}
+
+func (d *Daemon) wrapMessage(agent string, m *Msg) string {
+	if m.Env.WantReply && m.Env.Kind == protocol.KindPrompt && d.st.isAsk(m.ID) {
+		body, _ := strings.CutSuffix(protocol.Wrap(&m.Env), toolsFooter)
+		return body + autoReplyFooter
+	}
+	return d.wrapFor(agent, &m.Env)
 }

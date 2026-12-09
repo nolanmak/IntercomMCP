@@ -133,7 +133,7 @@ func TestAskThreadFollowsRekey(t *testing.T) {
 	d.mu.Unlock()
 	d.rekeySession(pending, "thread-real")
 	d.mu.Lock()
-	got := d.st.threadSession("cli:tty9", "codex", "/tmp/rk")
+	got, _ := d.st.thread("cli:tty9", "codex", "/tmp/rk")
 	d.mu.Unlock()
 	if got != "thread-real" {
 		t.Fatalf("thread session %q", got)

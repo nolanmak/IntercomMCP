@@ -80,18 +80,31 @@ func (d *Daemon) askSend(caller *Session, callerKey, target, agent, model, cwd s
 		}
 	}
 	now := d.now().Unix()
-	if req.New {
-		d.st.dropThread(callerKey, target, cwd)
+	sessionID, historyOff := d.st.thread(callerKey, target, cwd)
+	se := d.sessions[sessionID]
+	if req.New || se == nil || se.State == StateForgotten {
+		se, historyOff = nil, 0
+	}
+	mode := ""
+	body := req.Prompt
+	if req.SwitchAsk && caller != nil && caller.Agent == "claude" {
+		history, nextOffset := renderSwitchHistory(caller.TranscriptPath, historyOff)
+		historyOff = nextOffset
+		if history != "" {
+			body = "Prior conversation in Claude (context):\n" + history + "\n\nCurrent user request:\n" + body
+		}
+		if agent == "codex" || agent == "agy" {
+			mode = switchPermissionMode(caller.PermissionMode)
+		}
 	}
 	from := d.selfParty(caller)
 	env := &protocol.Envelope{V: protocol.Version, ID: protocol.NewID(), Kind: protocol.KindPrompt, From: from,
-		WantReply: true, TTLS: protocol.DefaultTTL, CreatedAt: protocol.Now(), Body: req.Prompt}
+		WantReply: true, TTLS: protocol.DefaultTTL, CreatedAt: protocol.Now(), Body: body}
 	env.Thread = env.ID
 	if caller != nil && caller.InFlight != "" {
 		env.Thread, env.Hops = caller.HandlingThread, caller.HandlingHops+1
 	}
-	se := d.sessions[d.st.threadSession(callerKey, target, cwd)]
-	if se == nil || se.State == StateForgotten {
+	if se == nil {
 		id := "pending-" + strings.TrimPrefix(protocol.NewID(), "msg_")
 		if profile(agent).spawnIDKnown {
 			id = newUUID()
@@ -99,25 +112,27 @@ func (d *Daemon) askSend(caller *Session, callerKey, target, agent, model, cwd s
 		se = d.register(agent, id, cwd, "spawned")
 		se.State, se.Model = StateDormant, model
 		_ = d.st.saveSession(se)
-		d.st.putThread(callerKey, target, cwd, se.SessionID, now)
 		env.Spawn = &protocol.Spawn{Agent: agent, Cwd: cwd, Model: model}
-		d.emitFor(se, sockapi.WatchEvent{Kind: "session.spawned", MsgID: env.ID, Thread: env.Thread, Peer: from.FullAddress(), Detail: "ask"})
-	} else {
-		d.st.touchThread(callerKey, target, cwd, now)
 	}
 	env.To = d.selfParty(se)
 	out := &Msg{ID: env.ID, Dir: "out", Kind: env.Kind, Env: *env, Status: protocol.StAtDevice, Party: from.SessionID,
 		Thread: env.Thread, WantReply: true, Wait: true, Expires: env.Expiry().Unix()}
-	_ = d.st.putMsg(out)
-	d.st.markAsk(env.ID, now)
-	d.emitParty(out.Party, sockapi.WatchEvent{Kind: "msg.sent", MsgID: env.ID, Thread: env.Thread, Peer: env.To.FullAddress(), Text: env.Body})
 	in := &Msg{ID: env.ID, Dir: "in", Kind: env.Kind, Env: *env, Status: protocol.StAtDevice, Party: se.SessionID,
 		Thread: env.Thread, WantReply: true, Expires: env.Expiry().Unix()}
-	_ = d.st.putMsg(in)
 	if env.Spawn != nil {
-		out.Spawned = d.selfParty(se).FullAddress()
-		_ = d.st.putMsg(out)
+		out.Spawned = env.To.FullAddress()
 	}
+	if err := d.st.queueAsk(out, in, callerKey, target, cwd, now, historyOff, mode); err != nil {
+		if env.Spawn != nil {
+			delete(d.sessions, se.SessionID)
+			_ = d.st.deleteSession(se.SessionID)
+		}
+		return "", &protocol.Failure{Reason: protocol.AdapterError, Detail: err.Error()}
+	}
+	if env.Spawn != nil {
+		d.emitFor(se, sockapi.WatchEvent{Kind: "session.spawned", MsgID: env.ID, Thread: env.Thread, Peer: from.FullAddress(), Detail: "ask"})
+	}
+	d.emitParty(out.Party, sockapi.WatchEvent{Kind: "msg.sent", MsgID: env.ID, Thread: env.Thread, Peer: env.To.FullAddress(), Text: req.Prompt})
 	d.poke()
 	return env.ID, nil
 }

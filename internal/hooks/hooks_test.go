@@ -13,20 +13,20 @@ func TestSwitchContext(t *testing.T) {
 			Context string `json:"additionalContext"`
 		} `json:"hookSpecificOutput"`
 	}
-	b := switchOutput("codex", "The bug is on line 2.", "", "")
+	b := switchOutput("codex", "The bug is on line 2.", "", "", "Activity:\n$ ls")
 	if json.Unmarshal(b, &out) != nil || out.H.Event != "UserPromptSubmit" {
 		t.Fatalf("%s", b)
 	}
-	for _, want := range []string{"talking to codex", "verbatim", "codex:", "The bug is on line 2.", "Do not answer"} {
+	for _, want := range []string{"talking to codex", "verbatim", "codex:", "The bug is on line 2.", "Do not answer", "Activity:\n$ ls"} {
 		if !strings.Contains(out.H.Context, want) {
 			t.Errorf("missing %q in %q", want, out.H.Context)
 		}
 	}
-	_ = json.Unmarshal(switchOutput("google", "", "turn_ended_without_reply", ""), &out)
+	_ = json.Unmarshal(switchOutput("google", "", "turn_ended_without_reply", "", ""), &out)
 	if !strings.Contains(out.H.Context, "google failed: turn_ended_without_reply") {
 		t.Errorf("failure: %q", out.H.Context)
 	}
-	_ = json.Unmarshal(switchOutput("glm", "", "", "msg_9"), &out)
+	_ = json.Unmarshal(switchOutput("glm", "", "", "msg_9", ""), &out)
 	if !strings.Contains(out.H.Context, "glm is still working (id msg_9)") {
 		t.Errorf("timeout: %q", out.H.Context)
 	}

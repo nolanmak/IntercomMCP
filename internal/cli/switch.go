@@ -13,7 +13,7 @@ import (
 func cmdSwitch(args []string) int {
 	args = splitSwitchArgs(args)
 	if len(args) >= 2 && args[0] != "back" {
-		return askPrefixed(args) // one message, no switch
+		return ask(args, true) // one message, no switch
 	}
 	target := ""
 	if len(args) == 1 {
