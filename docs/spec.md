@@ -1,6 +1,6 @@
 # IntercomMCP — Specification
 
-Status: **v0.8** (2026-12-08). v0.7 (and D25) is implemented. The v0.8 addition (D26–D28, §8.4, Stage 5) is designed, not built. This document is the source of truth. Coding agents build what is
+Status: **v0.8** (2026-12-08). v0.7 (and D25) is implemented. The v0.8 addition (D26–D28, §8.4, Stage 5) is designed and parked behind v0.9 (`ask`/`switch`); it is not built. This document is the source of truth. Coding agents build what is
 written here; anything not written here is a question, not a license to guess. Decisions are numbered
 (D1…) so code, issues and amendments can cite them.
 
