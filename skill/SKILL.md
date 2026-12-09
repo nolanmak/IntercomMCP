@@ -58,6 +58,8 @@ typing in your session, the automatic one may capture the wrong answer.
 ## Rules
 - Don't `send` with wait to the session that is waiting on you: you get `would_deadlock`. Use `reply`.
 - Limits: 32 KiB per prompt; chains of more than 8 hops are refused; 30 sends per 10 min per session.
+- On `rate_limited`, back off before retrying. Avoid immediate retries or switching sessions to
+  get around the limit.
 - Never send secrets or credentials in a prompt.
 - Errors: `no_such_session` (check `list_sessions`), `rejected_by_policy` (the target's machine
   doesn't accept it), `rate_limited`, `turn_ended_without_reply` (the receiver stopped without

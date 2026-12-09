@@ -12,6 +12,7 @@ import (
 	"regexp"
 	"runtime"
 	"slices"
+	"strconv"
 	"strings"
 	"time"
 
@@ -568,6 +569,33 @@ func installOpencodeMCP(bin string) error {
 	return writeJSON(path, s)
 }
 
+var tmuxVersion = regexp.MustCompile(`^tmux ([0-9]+)\.([0-9]+)[a-z]?$`)
+
+func reportTmux(output []byte, err error, warn, info func(string)) {
+	const requirement = "tmux 3.2 or later is required for visible spawn"
+	if err != nil {
+		warn("could not run tmux -V. " + requirement)
+		return
+	}
+	version := strings.TrimSpace(string(output))
+	match := tmuxVersion.FindStringSubmatch(version)
+	if match != nil {
+		major, majorErr := strconv.Atoi(match[1])
+		minor, minorErr := strconv.Atoi(match[2])
+		if majorErr == nil && minorErr == nil && (major > 3 || major == 3 && minor >= 2) {
+			info(version)
+			return
+		}
+	}
+	warn(fmt.Sprintf("%s (found %q)", requirement, version))
+}
+
+func reportSpawnRoots(pol *policy.Policy, warn func(string)) {
+	if len(pol.SpawnRoots) == 0 {
+		warn("policy spawn_roots is empty: spawning is disabled")
+	}
+}
+
 // Doctor runs `intercom doctor`.
 func Doctor(args []string) int {
 	bad := 0
@@ -583,6 +611,8 @@ func Doctor(args []string) int {
 		}
 	}
 	warn := func(what string) { fmt.Println("warn ", what) }
+	info := func(what string) { fmt.Println("info ", what) }
+	_ = info // used by the tmux and spawn_roots reports (#36); main's visibleChecks prints these lines
 
 	resp, err := sockapi.Call(sockapi.Request{Op: sockapi.OpWhoami}, 3*time.Second)
 	check(err == nil, "daemon running", "run `intercom setup` (or `intercom daemon`)")
@@ -602,6 +632,7 @@ func Doctor(args []string) int {
 	if !pol.Receive {
 		warn("policy receive = false: this device accepts no messages")
 	}
+	reportSpawnRoots(pol, warn)
 
 	cfg, cfgErr := config.Load()
 	check(cfgErr == nil, "config.toml parses", config.ConfigPath())
