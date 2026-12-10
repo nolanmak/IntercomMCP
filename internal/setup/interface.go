@@ -108,6 +108,9 @@ func applyInterface(cfg *config.Config, bin, agent, mode string) error {
 		if err := installCodex(bin, mode); err != nil {
 			return err
 		}
+		if err := installCodexSwitchSkill(); err != nil {
+			return err
+		}
 	} else if mode == "cli" {
 		if err := removeClaudeMCP(); err != nil {
 			return err

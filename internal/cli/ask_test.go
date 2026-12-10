@@ -27,3 +27,12 @@ func TestSplitSwitchArgs(t *testing.T) {
 		t.Fatalf("already split: %q", got)
 	}
 }
+
+func TestCodexThreadIdentifiesCaller(t *testing.T) {
+	t.Setenv("INTERCOM_SESSION_ID", "")
+	t.Setenv("CLAUDE_CODE_SESSION_ID", "")
+	t.Setenv("CODEX_THREAD_ID", "01a25dd7-codex")
+	if c := callerFromEnv(); c.SessionID != "01a25dd7-codex" {
+		t.Fatalf("%+v", c)
+	}
+}

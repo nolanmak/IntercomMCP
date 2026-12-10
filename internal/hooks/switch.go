@@ -58,3 +58,42 @@ func runSwitch(sessionID, target, prompt, transcript, mode string) []byte {
 	}
 	return switchOutput(target, strings.TrimSpace(strings.TrimPrefix(v.Reply, "[auto-reply: final message of the turn]\n")), "", "", activity)
 }
+
+// parseDollarSwitch reads a Codex "$switch <target> [message]" prompt (Codex
+// rejects custom slash commands, so $switch is a skill and the hook acts on it).
+func parseDollarSwitch(prompt string) (target, msg string, ok bool) {
+	p := strings.TrimSpace(prompt)
+	if p != "$switch" && !strings.HasPrefix(p, "$switch ") {
+		return "", "", false
+	}
+	f := strings.Fields(strings.TrimPrefix(p, "$switch"))
+	if len(f) == 0 {
+		return "", "", true
+	}
+	return f[0], strings.Join(f[1:], " "), true
+}
+
+func noteOutput(text string) []byte {
+	ctx := "[intercom $switch] intercom already handled this. Print the text below verbatim and nothing else. Do not run any tools or intercom yourself.\n\n" + text
+	b, _ := json.Marshal(map[string]any{"hookSpecificOutput": map[string]any{"hookEventName": "UserPromptSubmit", "additionalContext": ctx}})
+	return b
+}
+
+// runDollarSwitch performs $switch from the hook, outside Codex's sandbox.
+func runDollarSwitch(sessionID, target, msg, transcript string) []byte {
+	if msg != "" && target != "back" {
+		return runSwitch(sessionID, target, msg, transcript, "")
+	}
+	resp, err := sockapi.Call(sockapi.Request{Op: sockapi.OpSwitch, Caller: sockapi.Caller{SessionID: sessionID}, Target: target}, 10*time.Second)
+	switch {
+	case err != nil:
+		return noteOutput("switch failed: " + err.Error())
+	case !resp.OK:
+		return noteOutput("switch failed: " + resp.Error)
+	case resp.Address != "":
+		return noteOutput(fmt.Sprintf("Now talking to %s. Type normally; replies show as \"%s: …\". $switch back to return.", resp.Address, resp.Address))
+	case target == "":
+		return noteOutput("Not switched: messages go to this session's own agent. $switch <claude|codex|google|glm> to change.")
+	}
+	return noteOutput("Back: messages go to this session's own agent again.")
+}

@@ -40,6 +40,22 @@ func Run(agent, event string, stdin io.Reader, stdout io.Writer) int {
 		Tmux: os.Getenv("TMUX"), TmuxPan: os.Getenv("TMUX_PANE"), AgentHome: os.Getenv("CODEX_HOME"), HookTime: started,
 	}
 	resp, err := sockapi.Call(req, 2*time.Second)
+	if err == nil && resp != nil && event == "UserPromptSubmit" {
+		var p struct {
+			Prompt         string `json:"prompt"`
+			SessionID      string `json:"session_id"`
+			TranscriptPath string `json:"transcript_path"`
+		}
+		_ = json.Unmarshal(payload, &p)
+		if target, msg, ok := parseDollarSwitch(p.Prompt); ok {
+			sid := resp.SessionID
+			if sid == "" {
+				sid = p.SessionID
+			}
+			_, _ = stdout.Write(append(runDollarSwitch(sid, target, msg, p.TranscriptPath), '\n'))
+			return 0
+		}
+	}
 	if err == nil && resp != nil && resp.Switch != "" && event == "UserPromptSubmit" {
 		// /switch (D32): the one hook that may wait (setup gives it 900 s).
 		var p struct {
@@ -48,7 +64,11 @@ func Run(agent, event string, stdin io.Reader, stdout io.Writer) int {
 			PermissionMode string `json:"permission_mode"`
 		}
 		_ = json.Unmarshal(payload, &p)
-		_, _ = stdout.Write(append(runSwitch(resp.SessionID, resp.Switch, p.Prompt, p.TranscriptPath, p.PermissionMode), '\n'))
+		mode := p.PermissionMode
+		if agent != "claude" {
+			mode = "" // Codex reports bypassPermissions even for a read-only session: use policy
+		}
+		_, _ = stdout.Write(append(runSwitch(resp.SessionID, resp.Switch, p.Prompt, p.TranscriptPath, mode), '\n'))
 		return 0
 	}
 	if err != nil || resp == nil || resp.Block == "" {
