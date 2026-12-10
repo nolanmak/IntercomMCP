@@ -467,6 +467,9 @@ func installCodex(bin, mode string) error {
 	} else if before != "" {
 		before = strings.TrimRight(before, "\n") + "\n\n"
 	}
+	// Codex rewrites config.toml (e.g. when hooks are trusted) and drops our
+	// marker comments, leaving intercom's own entries unmarked: adopt them.
+	before, after = stripIntercomTables(before), stripIntercomTables(after)
 	if strings.Contains(before+after, "[mcp_servers.intercom]") {
 		return fmt.Errorf("%s already defines [mcp_servers.intercom] outside intercom's managed block; remove it and rerun", path)
 	}
@@ -698,4 +701,65 @@ func Doctor(args []string) int {
 		return 1
 	}
 	return 0
+}
+
+// stripIntercomTables removes unmarked TOML tables that are intercom's own:
+// [mcp_servers.intercom] running `intercom … mcp`, its tools tables, and hook
+// entries running `intercom hook codex …` (with their now-empty group header).
+// Everything else is kept as written.
+func stripIntercomTables(text string) string {
+	type sec struct{ header, body string }
+	var secs []sec
+	cur := sec{}
+	for _, line := range strings.SplitAfter(text, "\n") {
+		if strings.HasPrefix(strings.TrimSpace(line), "[") {
+			secs = append(secs, cur)
+			cur = sec{header: line}
+			continue
+		}
+		cur.body += line
+	}
+	secs = append(secs, cur)
+	ours := func(s sec) bool {
+		h := strings.TrimSpace(s.header)
+		switch {
+		case h == "[mcp_servers.intercom]":
+			return strings.Contains(s.body, "intercom") && strings.Contains(s.body, `"mcp"`)
+		case strings.HasPrefix(h, "[mcp_servers.intercom.tools."):
+			return true
+		case strings.HasPrefix(h, "[[hooks.") && strings.HasSuffix(h, ".hooks]]"):
+			return strings.Contains(s.body, " hook codex ")
+		}
+		return false
+	}
+	drop := make([]bool, len(secs))
+	for i, s := range secs {
+		drop[i] = ours(s)
+	}
+	// A hook group header ([[hooks.X]]) left with no hook entries goes too.
+	for i, s := range secs {
+		h := strings.TrimSpace(s.header)
+		if !strings.HasPrefix(h, "[[hooks.") || strings.HasSuffix(h, ".hooks]]") || strings.TrimSpace(s.body) != "" {
+			continue
+		}
+		inner, kept := strings.TrimSuffix(h, "]]")+".hooks]]", false
+		for j := i + 1; j < len(secs) && strings.TrimSpace(secs[j].header) == inner; j++ {
+			if !drop[j] {
+				kept = true
+			}
+			if j == i+1 && drop[j] && !kept {
+				drop[i] = true
+			}
+		}
+		if kept {
+			drop[i] = false
+		}
+	}
+	var b strings.Builder
+	for i, s := range secs {
+		if !drop[i] {
+			b.WriteString(s.header + s.body)
+		}
+	}
+	return b.String()
 }
