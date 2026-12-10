@@ -35,8 +35,12 @@ func TestSwitchSetShowClear(t *testing.T) {
 		t.Fatalf("no session: %+v", r)
 	}
 	event(t, d, "codex", "SessionStart", "cx-1", 5555, nil)
-	if r := sw(d, "cx-1", "claude"); r.OK || r.Code != "unsupported" {
-		t.Fatalf("codex has no promptHook yet: %+v", r)
+	if r := sw(d, "cx-1", "claude"); !r.OK || r.Address != "claude" {
+		t.Fatalf("codex sessions can switch (S10: additionalContext works): %+v", r)
+	}
+	event(t, d, "opencode", "SessionStart", "oc-1", 6666, nil)
+	if r := sw(d, "oc-1", "claude"); r.OK || r.Code != "unsupported" {
+		t.Fatalf("opencode has no prompt hook: %+v", r)
 	}
 }
 
@@ -54,6 +58,10 @@ func TestSwitchHookEligibility(t *testing.T) {
 	event(t, d, "claude", "Stop", "aaaa1111", 0, nil)
 	if r := prompt("/switch back"); r.Switch != "" {
 		t.Fatal("/switch commands are handled by the slash command")
+	}
+	event(t, d, "claude", "Stop", "aaaa1111", 0, nil)
+	if r := prompt("$switch back"); r.Switch != "" {
+		t.Fatal("$switch (Codex) is handled by the hook itself")
 	}
 	event(t, d, "claude", "Stop", "aaaa1111", 0, nil)
 	if r := prompt("<intercom-message id=\"msg_X\" from=\"a/b/c\">hi</intercom-message>"); r.Switch != "" {

@@ -176,7 +176,7 @@ func switchFor(se *Session, prompt string) string {
 		return ""
 	}
 	p := strings.TrimSpace(prompt)
-	if strings.HasPrefix(p, "/switch") || strings.HasPrefix(p, "<intercom-message") {
+	if strings.HasPrefix(p, "/switch") || strings.HasPrefix(p, "$switch") || strings.HasPrefix(p, "<intercom-message") {
 		return ""
 	}
 	if se.InFlight != "" && !se.TurnStarted {

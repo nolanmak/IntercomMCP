@@ -212,6 +212,9 @@ func callerFromEnv() sockapi.Caller {
 	if c.SessionID == "" {
 		c.SessionID = os.Getenv("CLAUDE_CODE_SESSION_ID")
 	}
+	if c.SessionID == "" {
+		c.SessionID = os.Getenv("CODEX_THREAD_ID") // Codex gives each shell command its thread id
+	}
 	return c
 }
 

@@ -60,6 +60,9 @@ func oneLine(s string, n int) string {
 }
 
 func renderEntry(raw []byte) []string {
+	if out, ok := renderCodexEntry(raw); ok {
+		return out
+	}
 	var e struct {
 		Type    string `json:"type"`
 		IsMeta  bool   `json:"isMeta"`
@@ -174,4 +177,52 @@ func (d *Daemon) viewWithActivity(id string) *sockapi.Response {
 		}
 	}
 	return r
+}
+
+// renderCodexEntry renders one Codex rollout line (response_item payloads);
+// ok=false means the line isn't Codex-shaped.
+func renderCodexEntry(raw []byte) ([]string, bool) {
+	var e struct {
+		Type    string `json:"type"`
+		Payload struct {
+			Type      string `json:"type"`
+			Role      string `json:"role"`
+			Name      string `json:"name"`
+			Input     string `json:"input"`
+			Arguments string `json:"arguments"`
+			Output    string `json:"output"`
+			Content   []struct {
+				Type string `json:"type"`
+				Text string `json:"text"`
+			} `json:"content"`
+		} `json:"payload"`
+	}
+	if json.Unmarshal(raw, &e) != nil || e.Type == "user" || e.Type == "assistant" {
+		return nil, false
+	}
+	if e.Type != "response_item" {
+		return nil, true
+	}
+	p := e.Payload
+	switch p.Type {
+	case "message":
+		var out []string
+		for _, c := range p.Content {
+			t := strings.TrimSpace(c.Text)
+			switch {
+			case p.Role == "user" && userVisible(t) && !strings.HasPrefix(t, "<"):
+				out = append(out, "User: "+t)
+			case p.Role == "assistant" && t != "":
+				out = append(out, "Codex: "+t)
+			}
+		}
+		return out, true
+	case "custom_tool_call":
+		return []string{fmt.Sprintf("Codex ran %s: %s", p.Name, oneLine(p.Input, 200))}, true
+	case "function_call":
+		return []string{fmt.Sprintf("Codex ran %s: %s", p.Name, oneLine(p.Arguments, 200))}, true
+	case "custom_tool_call_output", "function_call_output":
+		return []string{"→ " + oneLine(p.Output, 400)}, true
+	}
+	return nil, true
 }

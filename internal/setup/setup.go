@@ -440,7 +440,11 @@ func codexBlock(bin, mode string) string {
 		}
 	}
 	for _, ev := range CodexEvents {
-		fmt.Fprintf(&b, "[[hooks.%s]]\n[[hooks.%s.hooks]]\ntype = \"command\"\ncommand = %q\n\n", ev, ev, shellQuote(bin)+" hook codex "+ev)
+		fmt.Fprintf(&b, "[[hooks.%s]]\n[[hooks.%s.hooks]]\ntype = \"command\"\ncommand = %q\n", ev, ev, shellQuote(bin)+" hook codex "+ev)
+		if ev == "UserPromptSubmit" {
+			fmt.Fprintf(&b, "timeout = %d\n", hookTimeout(ev)) // $switch forwarding waits for the target
+		}
+		b.WriteString("\n")
 	}
 	b.WriteString(codexEnd + "\n")
 	return b.String()

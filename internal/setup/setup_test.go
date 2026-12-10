@@ -180,3 +180,19 @@ func TestUpdateJobNotReloadedFromInsideItself(t *testing.T) {
 		t.Fatal("from a terminal: reload as before")
 	}
 }
+
+func TestCodexSwitchInstall(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	t.Setenv("CODEX_HOME", filepath.Join(h, ".codex"))
+	if err := installCodexSwitchSkill(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(h, ".codex", "skills", "switch", "SKILL.md"))
+	if err != nil || !strings.Contains(string(b), "name: switch") || !strings.Contains(string(b), "$switch") {
+		t.Fatalf("skill: %s %v", b, err)
+	}
+	if !strings.Contains(codexBlock("/bin/intercom", "mcp"), "timeout = 900") {
+		t.Fatalf("UserPromptSubmit needs a long timeout for $switch forwarding:\n%s", codexBlock("/bin/intercom", "mcp"))
+	}
+}

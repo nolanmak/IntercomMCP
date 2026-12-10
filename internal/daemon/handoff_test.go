@@ -105,3 +105,20 @@ func TestSwitchHandoffAsk(t *testing.T) {
 		t.Fatalf("second forward must carry only the delta:\n%s", in2.Env.Body)
 	}
 }
+
+func TestRenderCodexRollout(t *testing.T) {
+	text, _, err := renderTranscript(filepath.Join("testdata", "codex", "rollout.jsonl"), 0, 60000)
+	if err != nil {
+		t.Fatal(err)
+	}
+	for _, want := range []string{"User: Run ls and tell me how many files there are.", "Codex ran exec: ls", "→ calc.py test_calc.py", "Codex ran shell:", "Codex: There are 2 files."} {
+		if !strings.Contains(text, want) {
+			t.Errorf("missing %q in:\n%s", want, text)
+		}
+	}
+	for _, bad := range []string{"system instructions", "environment_context"} {
+		if strings.Contains(text, bad) {
+			t.Errorf("must skip %q:\n%s", bad, text)
+		}
+	}
+}

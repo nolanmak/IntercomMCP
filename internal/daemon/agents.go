@@ -52,7 +52,7 @@ var agents = map[string]*agentProfile{
 		},
 	},
 	"codex": {
-		stopHook: true, queue: true, streams: true, visibleSpawn: true,
+		stopHook: true, queue: true, streams: true, visibleSpawn: true, promptHook: true,
 		permissions: map[string][]string{
 			"default": {"-s", "read-only"},
 			"edits":   {"-s", "workspace-write"},
