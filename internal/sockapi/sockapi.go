@@ -49,6 +49,7 @@ type Caller struct {
 	Run       string `json:"run,omitempty"` // INTERCOM_RUN of a daemon-started run
 	// SpawnToken is INTERCOM_SPAWN: set inside a visible spawn's agent (§6.5 step 0).
 	SpawnToken string `json:"spawn_token,omitempty"`
+	Strict     bool   `json:"strict,omitempty"` // agent CLI requires a registered caller
 }
 
 // Request is any socket request.
