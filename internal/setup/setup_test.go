@@ -45,7 +45,7 @@ func TestCodexBlockIsValidTOMLAlongsideUserConfig(t *testing.T) {
 	user := "model = \"gpt\"\n\n[features]\nhooks = true\n\n[[hooks.Stop]]\n[[hooks.Stop.hooks]]\ntype = \"command\"\ncommand = \"say hi\"\n"
 	_ = os.WriteFile(p, []byte(user), 0o600)
 	for i := 0; i < 2; i++ {
-		if err := installCodex("/opt/intercom"); err != nil {
+		if err := installCodex("/opt/intercom", "mcp"); err != nil {
 			t.Fatal(err)
 		}
 	}
@@ -165,5 +165,86 @@ func TestClaudeSwitchInstall(t *testing.T) {
 	b, _ = os.ReadFile(filepath.Join(h, ".claude", "settings.json"))
 	if strings.Contains(string(b), "intercom switch") || !strings.Contains(string(b), "intercom ask") || !strings.Contains(string(b), "git status") {
 		t.Fatalf("after remove:\n%s", b)
+	}
+}
+
+// setup run by the update job itself must not unload that job (it would kill
+// the running update and leave the job unloaded; seen live on two Macs).
+func TestUpdateJobNotReloadedFromInsideItself(t *testing.T) {
+	t.Setenv("XPC_SERVICE_NAME", "ai.intercom.update")
+	if reloadUpdateJob() {
+		t.Fatal("inside the update job: don't bootout/bootstrap it")
+	}
+	t.Setenv("XPC_SERVICE_NAME", "0")
+	if !reloadUpdateJob() {
+		t.Fatal("from a terminal: reload as before")
+	}
+}
+
+func TestCodexSwitchInstall(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	t.Setenv("CODEX_HOME", filepath.Join(h, ".codex"))
+	if err := installCodexSwitchSkill(); err != nil {
+		t.Fatal(err)
+	}
+	b, err := os.ReadFile(filepath.Join(h, ".codex", "skills", "switch", "SKILL.md"))
+	if err != nil || !strings.Contains(string(b), "name: switch") || !strings.Contains(string(b), "$switch") {
+		t.Fatalf("skill: %s %v", b, err)
+	}
+	if !strings.Contains(codexBlock("/bin/intercom", "mcp"), "timeout = 900") {
+		t.Fatalf("UserPromptSubmit needs a long timeout for $switch forwarding:\n%s", codexBlock("/bin/intercom", "mcp"))
+	}
+}
+
+// Codex rewrites config.toml (e.g. when hooks are trusted) and drops our
+// marker comments; setup must still recognise and replace its own entries
+// (seen live on two Macs), and keep everything else.
+func TestCodexUnmarkedIntercomEntriesReplaced(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("CODEX_HOME", h)
+	old := `model = "gpt-6"
+
+[mcp_servers.other]
+command = "other-server"
+
+[mcp_servers.intercom]
+command = "/opt/homebrew/Caskroom/intercom/0.2.0/intercom"
+args = ["mcp", "--agent", "codex"]
+tool_timeout_sec = 660
+
+[mcp_servers.intercom.tools.send]
+approval_mode = "approve"
+
+[[hooks.SessionStart]]
+[[hooks.SessionStart.hooks]]
+type = "command"
+command = "/opt/homebrew/Caskroom/intercom/0.2.0/intercom hook codex SessionStart"
+
+[[hooks.Stop]]
+[[hooks.Stop.hooks]]
+type = "command"
+command = "/usr/local/bin/my-own-stop-hook"
+
+[projects."/Users/me/code"]
+trust_level = "trusted"
+`
+	_ = os.WriteFile(filepath.Join(h, "config.toml"), []byte(old), 0o600)
+	if err := installCodex("/opt/intercom", "mcp"); err != nil {
+		t.Fatalf("setup must adopt unmarked intercom entries: %v", err)
+	}
+	b, _ := os.ReadFile(filepath.Join(h, "config.toml"))
+	s := string(b)
+	if strings.Count(s, "[mcp_servers.intercom]") != 1 || strings.Contains(s, "Caskroom/intercom/0.2.0") {
+		t.Fatalf("old intercom entries must be replaced:\n%s", s)
+	}
+	for _, keep := range []string{`model = "gpt-6"`, "[mcp_servers.other]", "my-own-stop-hook", `[projects."/Users/me/code"]`} {
+		if !strings.Contains(s, keep) {
+			t.Errorf("lost user config %q:\n%s", keep, s)
+		}
+	}
+	var v map[string]any
+	if _, err := toml.Decode(s, &v); err != nil {
+		t.Fatalf("result is not valid TOML: %v\n%s", err, s)
 	}
 }

@@ -49,6 +49,13 @@ CREATE TABLE IF NOT EXISTS threads (
 CREATE TABLE IF NOT EXISTS asks (id TEXT PRIMARY KEY, created INTEGER NOT NULL);
 `
 
+// migrations add columns to tables created by older versions (errors ignored:
+// the column already exists).
+var migrations = []string{
+	`ALTER TABLE threads ADD COLUMN history_off INTEGER NOT NULL DEFAULT 0`,
+	`ALTER TABLE asks ADD COLUMN mode TEXT NOT NULL DEFAULT ''`,
+}
+
 // Msg is one row of the messages table.
 type Msg struct {
 	ID              string
@@ -85,6 +92,9 @@ func openStore(path string) (*store, error) {
 	db.SetMaxOpenConns(1)
 	if _, err := db.Exec(schema); err != nil {
 		return nil, err
+	}
+	for _, m := range migrations {
+		_, _ = db.Exec(m)
 	}
 	return &store{db: db}, nil
 }
@@ -230,6 +240,26 @@ func (s *store) rekeyThreads(oldID, newID string) {
 
 func (s *store) markAsk(id string, now int64) {
 	_, _ = s.db.Exec(`INSERT OR IGNORE INTO asks(id, created) VALUES(?,?)`, id, now)
+}
+
+func (s *store) setAskMode(id, mode string) {
+	_, _ = s.db.Exec(`UPDATE asks SET mode=? WHERE id=?`, mode, id)
+}
+
+func (s *store) askMode(id string) string {
+	var m string
+	_ = s.db.QueryRow(`SELECT mode FROM asks WHERE id=?`, id).Scan(&m)
+	return m
+}
+
+func (s *store) historyOff(caller, target, cwd string) int64 {
+	var n int64
+	_ = s.db.QueryRow(`SELECT history_off FROM threads WHERE caller=? AND target=? AND cwd=?`, caller, target, cwd).Scan(&n)
+	return n
+}
+
+func (s *store) setHistoryOff(caller, target, cwd string, off int64) {
+	_, _ = s.db.Exec(`UPDATE threads SET history_off=? WHERE caller=? AND target=? AND cwd=?`, off, caller, target, cwd)
 }
 
 func (s *store) isAsk(id string) bool {

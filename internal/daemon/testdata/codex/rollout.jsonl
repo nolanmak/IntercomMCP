@@ -1,0 +1,10 @@
+{"type":"session_meta","payload":{"id":"01a2"}}
+{"type":"response_item","payload":{"type":"message","role":"developer","content":[{"type":"input_text","text":"You are Codex, system instructions"}]}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"<environment_context>\n  <cwd>/x</cwd>\n</environment_context>"}]}}
+{"type":"response_item","payload":{"type":"message","role":"user","content":[{"type":"input_text","text":"Run ls and tell me how many files there are."}]}}
+{"type":"response_item","payload":{"type":"custom_tool_call","name":"exec","input":"ls"}}
+{"type":"response_item","payload":{"type":"custom_tool_call_output","output":"calc.py\ntest_calc.py\n"}}
+{"type":"response_item","payload":{"type":"function_call","name":"shell","arguments":"{\"command\":[\"bash\",\"-lc\",\"wc -l calc.py\"]}"}}
+{"type":"response_item","payload":{"type":"function_call_output","output":"2 calc.py"}}
+{"type":"response_item","payload":{"type":"message","role":"assistant","content":[{"type":"output_text","text":"There are 2 files."}]}}
+{"type":"event_msg","payload":{"type":"task_complete"}}

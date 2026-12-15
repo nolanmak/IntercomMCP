@@ -64,6 +64,9 @@ func installUpdateLaunchd(bin string) error {
 	if err := os.WriteFile(plist, []byte(updatePlist(bin)), 0o644); err != nil {
 		return err
 	}
+	if !reloadUpdateJob() {
+		return nil // the running job keeps going; launchd reads the new file next load
+	}
 	uid := fmt.Sprint(os.Getuid())
 	_ = exec.Command("launchctl", "bootout", "gui/"+uid+"/"+updateLabel).Run()
 	if out, err := exec.Command("launchctl", "bootstrap", "gui/"+uid, plist).CombinedOutput(); err != nil {
@@ -89,3 +92,8 @@ func installUpdateSystemd(bin string) error {
 	}
 	return nil
 }
+
+// reloadUpdateJob is false when setup runs inside the update job itself
+// (launchd sets XPC_SERVICE_NAME to the job's label): unloading it there would
+// kill the running update and leave the job unloaded.
+func reloadUpdateJob() bool { return os.Getenv("XPC_SERVICE_NAME") != updateLabel }

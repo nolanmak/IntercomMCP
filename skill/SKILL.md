@@ -15,6 +15,25 @@ MCP server.
 - `dormant`: closed; it is resumed headless to answer (read-only permissions by default).
 An address is `name` (this machine), `machine/name`, or `login/machine/name`.
 
+## Ask or switch to a local agent
+On builds with Stage 6 command support, when the user wants to ask an agent by target, run
+`intercom ask <target> "<prompt>"` in Bash with a timeout of 600000 ms. Print the reply verbatim,
+prefixed with `<target>:`. Targets are `claude` (Claude Code), `codex` (Codex), `google` (Google's
+Antigravity CLI, `agy`, in headless mode), and `glm` (Codex on GLM 5.3 Uncensored via Experiential Labs).
+If the ask times out and prints a message ID, use `intercom await <id>` to get the reply.
+
+An ask runs on this machine in the caller's folder and needs no `spawn_roots`. It obeys local
+receiving and headless permission policy. The first ask starts a headless session. Follow-ups
+resume it for the same caller, target, and folder. Use `intercom ask <target> --new "<prompt>"`
+to start fresh. With `resume_dormant = false`, each ask starts fresh.
+
+In Claude Code, run `intercom switch <target>` when the user wants subsequent prompts routed to
+that target. The user can also type `/switch <target>`. Replies appear prefixed with `<target>:`,
+and routed prompts share memory with `intercom ask` from that session. Run `intercom switch back`
+or use `/switch back` to return to Claude. Choosing `claude` also returns to Claude.
+`/switch <target> <prompt>` sends one prompt and keeps the current setting.
+`intercom switch` shows the current setting.
+
 ## Delegate
 `send {to, prompt}` waits for the answer by default (up to 50 s per call, `wait_s` up to 600).
 - `done: false` means **still working, not failed** — call `await {id}` until `done: true`.

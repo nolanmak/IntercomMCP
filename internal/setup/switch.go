@@ -104,7 +104,7 @@ func removeClaudeSwitch() error {
 	var keep []any
 	for _, a := range allow {
 		s, _ := a.(string)
-		if cfg != nil && slices.Contains(cfg.OwnedRules, s) {
+		if cfg != nil && slices.Contains(claudeSwitchRules, s) && slices.Contains(cfg.OwnedRules, s) {
 			continue
 		}
 		keep = append(keep, a)
@@ -115,4 +115,27 @@ func removeClaudeSwitch() error {
 		_ = cfg.Save()
 	}
 	return writeSettings(claudeSettingsPath(), m)
+}
+
+const codexSwitchSkill = `---
+name: switch
+description: Talk to another agent in this Codex session (claude, codex, google, glm), or switch back. Use when the user types $switch.
+---
+<!-- managed by intercom setup -->
+intercom's prompt hook handles ` + "`$switch …`" + ` before you see it and adds a note starting with
+[intercom $switch] that says exactly what to print. Print that text verbatim and nothing else. Do
+not run intercom yourself: the sandbox can't reach the intercom daemon.
+
+If there is no [intercom $switch] note, tell the user: "intercom's Codex hook didn't run. Run
+` + "`intercom setup`" + `, restart Codex and choose Trust all at Hooks need review, then try $switch again."
+`
+
+// installCodexSwitchSkill writes the $switch skill for Codex (custom slash
+// commands aren't supported there; skills are invoked with $).
+func installCodexSwitchSkill() error {
+	dir := filepath.Join(codexHome(), "skills", "switch")
+	if err := os.MkdirAll(dir, 0o755); err != nil {
+		return err
+	}
+	return os.WriteFile(filepath.Join(dir, "SKILL.md"), []byte(codexSwitchSkill), 0o644)
 }
