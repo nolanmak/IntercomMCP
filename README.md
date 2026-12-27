@@ -62,7 +62,11 @@ Two one-time steps it can't do for you:
 | `watch` shows headless run steps | ✓ | ✓ | not yet | not yet |
 | visible spawn (`--visible`) | ✓ | ✓ | not yet | — |
 
-**Google's Antigravity CLI (`agy`)** can **send** through the intercom MCP tools today: run `agy mcp add intercom "$(command -v intercom)" mcp`. Integration with live `agy` sessions and streamed run steps in `watch` are tracked in [#45](https://github.com/nolanmak/IntercomMCP/issues/45). Gemini CLI no longer serves personal Google accounts, so for those `agy` is the Google agent to use.
+**Google's Antigravity CLI (`agy`)** is the Google agent to use, because Gemini CLI no longer serves personal Google accounts. `intercom setup` adds its hooks and MCP server under `~/.gemini/config`.
+
+- An open `agy` session receives messages at the end of its current turn, or through tmux while idle (that path is not yet tested live with `agy`), and its final message is sent back as the reply. A closed one is resumed to answer.
+- `intercom ask google` and `/switch google` use it, and `intercom watch` shows its steps.
+- **Limits:** other machines can't reach `agy` sessions; ask from the same machine. Pressing Esc in `agy` fires no hook, so intercom shows the session as busy until its next turn ends. Visible spawn isn't offered, because every interactive `agy` mode except skipping all permissions stops to ask.
 
 ## MCP and CLI interfaces
 
@@ -87,7 +91,7 @@ Restart open sessions after switching. Plain `intercom setup` keeps your choice;
 | Codex | — | its read-only and workspace-write sandboxes block the connection to the intercom daemon ([S9](docs/spikes.md)); MCP servers run outside the sandbox |
 | Gemini CLI, OpenCode | — | no known place to install the skill |
 
-An agent without the skill, such as Antigravity CLI, can still run `intercom send` and `intercom sessions` like you would in a terminal.
+Antigravity CLI uses MCP too. Any agent can still run `intercom send` and `intercom sessions` like you would in a terminal.
 
 ## Use
 

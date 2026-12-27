@@ -99,6 +99,7 @@ type Daemon struct {
 	subs            map[int]*subscriber // by agent pid
 	waiters         map[string][]chan struct{}
 	headless        map[string]*headlessRun // by session id
+	paused          map[string]bool         // sessions whose model stopped while background work goes on
 	ring            *watchRing              // watch events (§7.12)
 	opencode        map[string]*ocInstance  // attached OpenCode servers by URL
 	transport       Transport
@@ -147,11 +148,11 @@ func New(cfg *config.Config, logger *log.Logger) (*Daemon, error) {
 		sessions: sessions,
 		subs:     map[int]*subscriber{},
 		waiters:  map[string][]chan struct{}{},
-		headless: map[string]*headlessRun{},
-		ring:     newWatchRing(ringSize, watchBufSize),
-		kick:     make(chan struct{}, 1),
-		log:      logger,
-		now:      time.Now,
+		headless: map[string]*headlessRun{}, paused: map[string]bool{},
+		ring: newWatchRing(ringSize, watchBufSize),
+		kick: make(chan struct{}, 1),
+		log:  logger,
+		now:  time.Now,
 	}
 	d.runCodexQueue = runCodexQueue
 	d.runOpencodeQueue = runOpencodeQueue

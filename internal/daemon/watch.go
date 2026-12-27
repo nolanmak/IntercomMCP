@@ -286,6 +286,7 @@ func (d *Daemon) emitParty(party string, ev sockapi.WatchEvent) {
 type normalizer struct {
 	agent   string
 	tools   map[string]string
+	text    strings.Builder // agy: the answer so far, which arrives in small pieces
 	dropped int
 }
 
@@ -301,6 +302,8 @@ func (n *normalizer) line(b []byte) []sockapi.WatchEvent {
 		out, ok = n.claude(b)
 	case "codex":
 		out, ok = n.codex(b)
+	case "agy":
+		out, ok = n.agy(b)
 	}
 	if !ok {
 		n.dropped++

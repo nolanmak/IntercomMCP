@@ -153,12 +153,34 @@ accounts is the Antigravity CLI (`agy`), which documents `-p` with `--output-for
 `--conversation <id>` resume, MCP servers and lifecycle hooks; supporting it is a new agent profile
 (tracked separately), not a change to this spike.
 
-## S8 — Antigravity CLI: pending live verification
+## S8 — Antigravity CLI: PASS, no visible spawn (2026-12-27)
 
-The implementation workspace did not have `agy` installed. No live commands, account checks, or
-config changes were made. Use [s8_agy.sh](../spikes/s8_agy.sh) with an installed, authenticated CLI
-and a disposable workspace. Output files are private by default. Before sharing fixtures, redact
-local paths and account data, preserving the event fields and ordering.
+`agy` 1.5.26 (Homebrew), macOS, real signed-in runs in disposable folders.
+
+- **Hooks:** read from `~/.gemini/config/hooks.json` and from a workspace's `.agents/hooks.json`, as
+  `{"<set name>": {"<event>": [{"type":"command","command":"…"}]}}`. `SessionStart`, `PreInvocation`, `PostInvocation` and
+  `Stop` fire, headless and interactive. `UserPromptSubmit` and `SessionEnd` do not fire from there.
+- **Payloads:** all carry `conversationId`, `rootConversationId`, `cwd`, `transcriptPath` and `lastUserInput`.
+  `PreInvocation` adds `invocationNum`, which is 0 for the first model call of a turn. `Stop` adds `terminationReason` and
+  `fullyIdle`, but not the final text. The transcript is complete when `Stop` fires, and its last
+  `PLANNER_RESPONSE` holds that text.
+- **Turn-end delivery works:** a `Stop` hook printing `{"decision":"block","reason":"…"}` made agy continue with the
+  reason and stop again. The continuation starts with `PreInvocation` at `invocationNum` 1.
+- **Background commands:** agy puts a slow command in the background and stops with `fullyIdle: false`. When the
+  command ends it goes on by itself, from `invocationNum` 0. Delivering at the first stop gave the sender the answer
+  to the wrong prompt.
+- **Interrupt (Esc):** no hook fires.
+- **`stream-json`:** `init`, `step_update` (`agent_response` pieces, `tool` start and end with parameters, output or
+  error) and `result`. A refused tool ends with `SUCCESS` and an empty response. An unknown conversation exits 1 with
+  `status: "ERROR"`. The recorded lines are in `internal/daemon/testdata/agy`.
+- **Untrusted folder:** headless runs work without a trust prompt.
+- **Interactive launch:** `agy -i "<prompt>"` starts in tmux with a first prompt, after a setup wizard and a trust
+  dialog on first use. In `--mode plan` it asked before `ls -la`, so no safe mode is prompt-free (D23).
+- **Process name:** Homebrew's `agy` runs a binary named `antigravity`.
+
+To repeat it, use [s8_agy.sh](../spikes/s8_agy.sh) with a signed-in CLI and a disposable workspace. Output files are
+private by default. Before sharing fixtures, redact local paths and account data, preserving the event fields and
+ordering.
 
 1. Run `spikes/s8_agy.sh help /absolute/path/to/capture`. Record the CLI version and use its help
    to identify supported trust, permission, launch and session-ID flags. Confirm the MCP file
@@ -182,8 +204,6 @@ local paths and account data, preserving the event fields and ordering.
    shell request never waits on a permission confirmation for each proposed D23 mode. Record trust
    prompts separately and clean up the tmux server after each run.
 
-Use these results to select the agent profile capabilities, hook and MCP setup, watch normalization,
-and e2e cases.
 
 ## S10 — Ask and switch (2026-12-08)
 

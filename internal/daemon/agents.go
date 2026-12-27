@@ -37,8 +37,8 @@ type agentProfile struct {
 	visibleSpawn bool
 	// promptHook: a UserPromptSubmit hook that can return additionalContext (/switch, D32).
 	promptHook bool
-	// noTools: the agent has no intercom tools (headless-only agy); its wrapper footer
-	// doesn't mention the reply tool, and its sessions are local-only (D31).
+	// noTools: the agent may have no intercom tools (agy, where they're optional); its wrapper
+	// footer doesn't mention the reply tool, and its sessions are local-only (D31).
 	noTools bool
 }
 
@@ -68,7 +68,7 @@ var agents = map[string]*agentProfile{
 		},
 	},
 	"agy": {
-		noTools: true,
+		stopHook: true, streams: true, noTools: true,
 		permissions: map[string][]string{
 			// headless agy runs tools freely without a mode (S10); plan mode is read-only
 			// but auto-denies every unlisted shell command, so allow read-only ones.
@@ -116,6 +116,9 @@ func permissionArgs(agent, mode string) ([]string, error) {
 // normalizeEvent maps agent-specific hook names and payloads onto the
 // Claude-shaped events the daemon understands (§6.4).
 func normalizeEvent(agent, event string, payload []byte) (string, []byte) {
+	if agent == "agy" {
+		return normalizeAgyEvent(event, payload)
+	}
 	if agent != "gemini" {
 		return event, payload
 	}
@@ -223,7 +226,7 @@ func headlessCommand(se *Session, spawn bool, perm []string, text string) (*head
 			return ""
 		}
 	case "agy":
-		args := []string{"-p", text, "--output-format", "json"}
+		args := []string{"-p", text, "--output-format", "stream-json"}
 		if !spawn {
 			args = append(args, "--conversation", se.SessionID)
 		}
@@ -238,13 +241,18 @@ func headlessCommand(se *Session, spawn bool, perm []string, text string) (*head
 			return ""
 		}
 		h.result = func(out []byte) string {
-			var r struct {
-				Status   string `json:"status"`
-				Response string `json:"response"`
-				Error    string `json:"error"`
-			}
-			if i := bytes.IndexByte(out, '{'); i >= 0 && json.Unmarshal(out[i:], &r) == nil && r.Status == "SUCCESS" && r.Error == "" {
-				return strings.TrimSpace(r.Response)
+			for _, line := range bytes.Split(out, []byte("\n")) {
+				var ev struct {
+					Event  string `json:"event"`
+					Result struct {
+						Status   string `json:"status"`
+						Response string `json:"response"`
+						Error    string `json:"error"`
+					} `json:"result"`
+				}
+				if json.Unmarshal(line, &ev) == nil && ev.Event == "result" && ev.Result.Status == "SUCCESS" && ev.Result.Error == "" {
+					return strings.TrimSpace(ev.Result.Response)
+				}
 			}
 			return ""
 		}

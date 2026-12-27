@@ -6,6 +6,7 @@ import (
 	"os"
 	"os/exec"
 	"path/filepath"
+	"slices"
 	"strconv"
 	"strings"
 )
@@ -47,12 +48,15 @@ func isAgent(args, agent string) bool {
 	if len(fields) == 0 {
 		return false
 	}
-	names := []string{"claude", "codex", "gemini", "opencode"}
+	names := []string{"claude", "codex", "gemini", "opencode", "agy"}
 	for _, n := range names {
 		if agent == n {
 			names = []string{agent}
 			break
 		}
+	}
+	if slices.Contains(names, "agy") {
+		names = append(names, "antigravity") // what Homebrew's agy wrapper runs
 	}
 	check := func(s string) bool {
 		b := filepath.Base(s)
@@ -116,7 +120,7 @@ func exactAgent(args string) bool {
 	if len(fields) == 0 {
 		return false
 	}
-	names := map[string]bool{"claude": true, "codex": true, "gemini": true, "opencode": true, "agy": true}
+	names := map[string]bool{"claude": true, "codex": true, "gemini": true, "opencode": true, "agy": true, "antigravity": true}
 	if names[filepath.Base(fields[0])] {
 		return true
 	}
