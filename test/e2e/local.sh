@@ -39,7 +39,7 @@ sleep 1
 rm -rf "$E2E"
 sh "$HERE/env.sh"
 
-# Codex CLI stays disabled while S9 has no passing socket-access results.
+# Codex CLI mode is refused: S9 found that its sandbox blocks the daemon socket.
 rc=0
 refusal=$(CODEX_HOME="$E2E/codex" icx interface cli codex 2>&1) || rc=$?
 if [ "$rc" -eq 2 ] && printf '%s\n' "$refusal" | grep -q S9; then
@@ -62,7 +62,9 @@ if [ "$CLAUDE_INTERFACE" = cli ]; then
 [ "$*" = 'mcp remove --scope user intercom' ]
 SH
 	chmod +x "$claude_home/stub/claude"
-	HOME="$claude_home" PATH="$claude_home/stub:$PATH" icx interface cli claude
+	# A subshell: in sh, assignments before a function call would stay set, and
+	# the Claude session below would then start the stub instead of Claude.
+	(export HOME="$claude_home" PATH="$claude_home/stub:$PATH"; icx interface cli claude)
 	claude_settings="$claude_home/.claude/settings.json"
 	printf '{"mcpServers":{}}\n' > "$E2E/claude/empty-mcp.json"
 	claude_mcp="--strict-mcp-config --mcp-config $E2E/claude/empty-mcp.json"
@@ -111,6 +113,9 @@ logwait "event claude Stop session=alpha .*$n" 180 && ok "claude -> codex via $C
 sleep 5; n=$(nonce BA)
 tmux send-keys -t $S:codex -l "Use the intercom send tool to send session alpha the prompt 'Reply with exactly $n'. Then repeat exactly what came back."
 sleep 0.5; tmux send-keys -t $S:codex Enter
+# Codex can take an Enter that follows a long line as part of a paste. The nonce still in the last
+# lines means the prompt was not sent.
+sleep 3; if pane codex 6 | grep -q "$n"; then tmux send-keys -t $S:codex Enter; fi
 if waitfor codex "Allow the intercom MCP server" 60; then tmux send-keys -t $S:codex 3; sleep 0.5; tmux send-keys -t $S:codex Enter; fi
 logwait "event codex Stop session=bravo .*$n" 240 && ok "codex -> claude via MCP ($n)" || bad "codex -> claude via MCP"
 

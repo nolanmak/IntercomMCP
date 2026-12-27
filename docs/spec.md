@@ -868,7 +868,8 @@ hook <agent> <event> | watch [--session REF] [--thread ID] [--no-backfill] [--js
 **Agent interface** (glossary): how an agent session calls intercom, through MCP tools (`mcp`) or
 through `intercom agent …` shell commands (`cli`). Unrelated to the `Transport` interface (§3).
 
-- **Scope.** `cli` is supported for `claude` and `codex`. `gemini` and `opencode` stay `mcp`: neither
+- **Scope.** `cli` is supported for `claude`. `codex` stays `mcp` because its sandbox blocks the daemon
+  socket (S9). `gemini` and `opencode` stay `mcp`: neither
   has a known skill location to teach the commands, and OpenCode also reads `~/.claude/skills`.
   Deferred, trigger: a skill location for that agent. `intercom interface cli gemini` exits 2 with
   that reason.
@@ -914,15 +915,12 @@ through `intercom agent …` shell commands (`cli`). Unrelated to the `Transport
     removes it on switching to `mcp` only if `owned_rules` says intercom added it. A rule the user
     added themselves is never removed. S9 checks that `dontAsk`, headless `default` and visible spawns
     honour the rule, and that compound commands (`;`, `&&`, `$(…)`, pipes) are not approved by it.
-  - **Codex.** Codex has no allow rule. Its sandbox decides. The S9 live results are pending for
-    `intercom agent whoami` under each Codex run kind:
-    - interactive with `-s read-only` and with `-s workspace-write`;
-    - headless spawn;
-    - headless resume (`exec … resume`);
-    - visible spawn (`-a never -s …`).
-
-    Enable Codex `cli` mode only after all run kinds reach `~/.intercom/daemon.sock` in S9.
-    If any run kind fails, `intercom interface cli codex` exits 2 with S9's reason.
+    Both hold (docs/spikes.md).
+  - **Codex.** Codex has no allow rule. Its sandbox decides, and it says no: in S9, `connect` to the
+    daemon socket failed with `operation not permitted` for headless spawn, headless resume and visible
+    spawn (`-a never`), with both `-s read-only` and `-s workspace-write`. So Codex stays `mcp`, and
+    `intercom interface cli codex` exits 2 with that reason. Trigger to revisit: a Codex setting that
+    allows one Unix socket in both safe modes.
 - **PATH.** `setup` installs `~/.local/bin/intercom` as a symlink to its own binary, and the
   daemon's `pathEnv()` includes `~/.local/bin`. The skill's commands start with `intercom agent`, so
   the Claude rule matches. S9 checks that the command resolves in spawned and interactive shells.
@@ -945,9 +943,8 @@ through `intercom agent …` shell commands (`cli`). Unrelated to the `Transport
 - **Skill.** `skill/SKILL.md` stays the MCP variant. `skill/SKILL-cli.md` has the same rules, with
   commands instead of tools. Its waiting pattern: `intercom agent send … --wait-s 540`, then
   `intercom agent await <id> --wait-s 540` while the exit code is 3. It tells the agent to give its
-  shell call a timeout above 540 s (Claude Bash: `timeout` 600000 ms). S9 confirms Codex's shell
-  timeout before enabling Codex CLI mode. The Codex wait is 540 s if supported, or the measured
-  limit minus 10 s otherwise.
+  shell call a timeout above 540 s (Claude Bash: `timeout` 600000 ms).
+  If Codex CLI mode is ever enabled, measure its shell timeout first and wait at most that minus 10 s.
   - Claude's skill is written to `~/.claude/skills/intercom/`. Codex's skill is written to
     `${CODEX_HOME:-$HOME/.codex}/skills/intercom/` (O7).
 - **Doctor** shows each agent's interface. For `cli` agents it checks the skill, the Claude rule, the
@@ -1406,7 +1403,7 @@ R1/R3 disclosure), `docs/self-host.md`.
   answer, a follow-up remembers, and `/switch back` returns to Claude.
 - **6e — Docs.** README and skill.
 
-**Stage 5 — Optional MCP (v0.8, parked).** Do not start a step before the previous step's exit passes.
+**Stage 5 — Optional MCP (v0.8).** Shipped for Claude; Codex stays `mcp` (S9). Do not start a step before the previous step's exit passes.
 - **5a — Spike S9 (Claude and Codex).** Script in `spikes/`, results in `docs/spikes.md`. It checks:
   - **Claude:** with `Bash(intercom agent:*)` allowed, `intercom agent whoami` and `send` run without
     a prompt in an interactive session, under headless `default`, and in a visible `dontAsk` spawn.
@@ -1526,7 +1523,7 @@ and answering with `reply`; ignoring a message id already handled (R6); not send
 | O7 | Codex skills directory: `${CODEX_HOME:-$HOME/.codex}/skills` | §12 step 5 | Recorded in S9 |
 | ~~O8~~ | Resolved by S6 (docs/spikes.md): FAIL. Gemini CLI no longer serves personal Google accounts; Gemini stays headless-only with `streams`/`visibleSpawn` false. Google's replacement, the Antigravity CLI (`agy`), is a new agent profile tracked in its own issue. | — | done |
 | ~~O9~~ | Resolved by S7 (docs/spikes.md). Past text: Claude/Codex: `stream-json` parity, `dontAsk` and the Codex non-prompting flags, the visible launch and join, first-launch dialogs (S7) | 4b, 4c (Claude fixtures), 4d | 4a |
-| O11 ★ | S9: can every Codex run kind reach the daemon socket; does Claude honour `Bash(intercom agent:*)` in every mode without approving compound commands; what is Codex's shell timeout? | 5c for Codex (Claude only needs the rule check) | 5a |
+| ~~O11~~ | Resolved by S9 (docs/spikes.md): Claude yes, Codex no, so Codex CLI mode stays refused. Past text: can every Codex run kind reach the daemon socket; does Claude honour `Bash(intercom agent:*)` in every mode without approving compound commands; what is Codex's shell timeout? | — | done |
 | ~~O10~~ | Resolved by S7. Claude shows a workspace-trust dialog in an untrusted folder, and trusting a folder covers its subfolders. Codex shows none with `-a never -s …`. Rule: each `spawn_roots` entry must be trusted in Claude once (run `claude` there and accept). `doctor` reads `~/.claude.json` `projects[<root>].hasTrustDialogAccepted`, read-only, and warns per untrusted root. The daemon never writes agent config. Past text: First-launch trust dialogs in a fresh `spawn_roots` cwd. If S6/S7 find them, either pre-trust the cwd in the agent's own config (decided per agent, with the file and key named here), or accept that the first visible spawn in a new directory fails and shows the dialog text in `spawn_failed` | 4d for that agent | 4a result. Note that the timeout kills the pane, so nobody answers the dialog, and every visible spawn in that directory fails the same way, not only the first. Recommended per agent, from S7: pre-trust the cwd if the agent has a documented config key for it; else require a manual one-time step (run the agent once in each spawn root), which `doctor` reports. Codex's "Hooks need review" prompt (§6.4) is the same problem. `doctor` already checks `trusted_hash` |
 
 ★ = load-bearing.

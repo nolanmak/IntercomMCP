@@ -207,22 +207,46 @@ Claude Code 2.1.339, Antigravity CLI 1.5.26, macOS. Run in a hidden tmux server.
   prompts. Codex `additionalContext` support was not tested. Both are checked in 6d before Codex gets
   `/switch`.
 
-## S9 — Agent CLI permissions and sandbox (2026-12-08, live matrix pending)
+## S9 — Agent CLI permissions and sandbox: Claude PASS, Codex FAIL (2026-12-27)
 
-On this macOS checkout, the existing Codex user installation has
-`~/.codex/skills/intercom/SKILL.md`. This matches the setup code's use of
-`${CODEX_HOME:-$HOME/.codex}/skills` (O7). In the checkout's shell, `intercom` resolves to
-`/opt/homebrew/bin/intercom`; the proposed `~/.local/bin/intercom` link was absent.
-That shell observation does not establish PATH resolution inside either agent.
+Claude Code 2.1.358 and Codex CLI 0.180.0 on macOS, using the fixture below in a clean environment. Claude ran
+with `--setting-sources ""` and [the S9 settings](../spikes/s9_settings.json); Codex ran with its own
+`CODEX_HOME` holding only a sign-in. The fixture socket was in a temporary folder outside each workspace, so
+no message reached a real session.
 
-Authenticated agent runs were outside the implementation scope. Claude permission decisions,
-Codex sandbox access and shell timeout, and caller resolution with concurrent real sessions remain
-unmeasured. S9 does not yet establish whether Codex CLI mode can be offered.
+**Claude: `Bash(intercom agent:*)` works in every run kind.**
+
+| Command | headless `default` | headless `dontAsk` | visible `dontAsk` | interactive `default` |
+| --- | --- | --- | --- | --- |
+| `intercom agent whoami` | runs, no prompt | runs | not run | not run |
+| `intercom agent send TEXT` | runs, no prompt | runs | runs | runs, no prompt |
+| `…; touch F`, `… && touch F` | refused | refused | not run | not run |
+| `… send "$(touch F; …)"` | refused | refused | not run | not run |
+| `… \| tee F` | refused | refused | not run | not run |
+| `…; printf X`, `… \| sed …` | runs | runs | not run | not run |
+
+- The rule does not approve the other half of a compound command: nothing that writes ran, and no file `F` was
+  created. The last row runs because Claude Code itself treats `printf` and `sed` without file output as
+  read-only, not because of the rule.
+- `intercom` resolved from a `~/.local/bin`-style link on PATH in every run.
+- Two sessions open at once each resolved to their own Claude process: the recorded PIDs were the children of
+  the two tmux panes.
+
+**Codex: no run kind can reach the daemon.** `connect` fails with `operation not permitted` in all six cases:
+`exec` spawn, `exec … resume`, and visible `-a never`, each with `-s read-only` and `-s workspace-write`.
+The process walk also finds no agent from inside the sandbox, so the caller could not be resolved either.
+`codex sandbox -- intercom agent whoami` fails the same way without a model call.
+
+- **Outcome:** `intercom interface cli codex` stays refused (exit 2). Codex keeps MCP, whose server runs
+  outside the sandbox. Trigger to try again: a Codex setting that allows one Unix socket in both safe modes.
+- **Not measured:** interactive Codex with approvals on, which can ask to leave the sandbox (a prompt per call
+  is not usable), and Codex's shell timeout, which only matters if CLI mode is possible.
+- **O7:** Codex's skills directory is `${CODEX_HOME:-$HOME/.codex}/skills`, where intercom's skill is installed.
 
 ### Fixture and run matrix
 
 [Build the S9 fixture](../spikes/s9.sh) on a disposable test account, with no intercom daemon at its
-socket path. The fixture provides the two command shapes before Stage 5b implements them. A local
+socket path. The fixture answers the two command shapes itself. A local
 responder logs the command and PID from the repo's process walk. It does not deliver messages or
 register sessions.
 
@@ -282,5 +306,4 @@ To measure Codex's shell timeout, run a single shell call with a sleep and an en
 540 seconds, then test 600 seconds. Record requested timeout, elapsed time and whether the marker
 arrived. If the tool returns a running session, poll it through completion. If 540 seconds fails,
 bracket the longest supported duration with shorter probes, recording tool timeout errors separately
-from outer host deadlines. Update §8.4 with the confirmed wait and shell timeout and close O11 only
-once the permission, socket and concurrent-session results are recorded.
+from outer host deadlines. Update §8.4 if the outcome changes.
