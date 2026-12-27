@@ -17,3 +17,20 @@ func TestWalkAgentSkipsHelpersAndOtherAgents(t *testing.T) {
 		t.Fatalf("found pid %d, want claude pid 6", got)
 	}
 }
+
+// Homebrew's agy is a wrapper that becomes a binary named antigravity (S8).
+func TestAgyProcessNames(t *testing.T) {
+	for args, want := range map[string]bool{
+		"/opt/homebrew/Caskroom/antigravity-cli/1.5.26,58/antigravity -p hi": true,
+		"/usr/local/bin/agy --mode plan":                                     true,
+		"/bin/sh -c intercom hook agy Stop":                                  false,
+		"/Applications/Antigravity.app/Contents/MacOS/Electron":              false,
+	} {
+		if isAgent(args, "agy") != want || exactAgent(args) != want {
+			t.Errorf("%s: isAgent=%v exactAgent=%v, want %v", args, isAgent(args, "agy"), exactAgent(args), want)
+		}
+	}
+	if isAgent("/usr/bin/claude", "agy") {
+		t.Error("claude taken for agy")
+	}
+}

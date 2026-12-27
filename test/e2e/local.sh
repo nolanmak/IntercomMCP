@@ -161,6 +161,30 @@ want="msg.sent,session.spawned,msg.received,run.started,run.ended,reply.sent,rep
 tmux respawn-window -k -t $S:daemon "INTERCOM_HOME=$E2E/home $IC daemon 2>&1 | tee -a $E2E/daemon.log"; sleep 2
 icx sessions | grep -q alpha && ok "sessions survive daemon restart" || bad "sessions after restart"
 
+# 9. Antigravity CLI (AGY=1; needs a signed-in agy): a message sent while it works arrives at its turn
+# end, and its answer comes back. Hooks come from the workspace, so ~/.gemini is not touched.
+if [ "${AGY:-0}" = 1 ]; then
+	mkdir -p "$E2E/work/charlie/.agents"
+	python3 - "$IC" "$E2E" <<'PY'
+import json, sys
+ic, e2e = sys.argv[1], sys.argv[2]
+hook = lambda ev: [{"type": "command", "command": f"env INTERCOM_HOME={e2e}/home {ic} hook agy {ev}"}]
+json.dump({"intercom": {ev: hook(ev) for ev in ["SessionStart", "PreInvocation", "Stop"]}},
+          open(f"{e2e}/work/charlie/.agents/hooks.json", "w"))
+PY
+	(cd "$E2E/work/charlie" && agy -p "Run the shell command: sleep 15 . Then reply with exactly DONE." \
+		--dangerously-skip-permissions </dev/null >/dev/null 2>&1) &
+	apid=$!
+	i=0; while [ $i -lt 30 ] && [ "$(session_state charlie)" != busy ]; do sleep 1; i=$((i+1)); done
+	n=$(nonce AG); r=$(icx send charlie "Reply with exactly $n and nothing else." --wait --timeout 3m || true)
+	echo "$r" | grep -q "$n" && ok "cli -> agy at turn end ($n)" || bad "cli -> agy: $r"
+	wait $apid || true
+	n=$(nonce AS); r=$(icx ask google "Reply with exactly $n and nothing else." || true)
+	echo "$r" | grep -q "$n" && ok "ask google ($n)" || bad "ask google: $r"
+else
+	echo "SKIP: Antigravity CLI (set AGY=1)"
+fi
+
 echo "== $pass passed, $fail failed"
 [ "${KEEP:-0}" = 1 ] || { tmux kill-session -t "=$S"; pkill -f "$E2E/codex/packages" 2>/dev/null || true; }
 [ $fail -eq 0 ]

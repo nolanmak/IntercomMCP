@@ -138,7 +138,9 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 		}
 		switchTo = forward
 		se.LastStartHook = req.HookTime
-		if se.InFlight != "" {
+		if d.paused[se.SessionID] {
+			delete(d.paused, se.SessionID) // the same turn, going on
+		} else if se.InFlight != "" {
 			if !se.TurnStarted {
 				se.TurnStarted = true
 			} else {
@@ -150,6 +152,7 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 		se.AgentPID = orInt(pid, se.AgentPID)
 	case "Stop", "StopFailure", "Interrupt":
 		se = d.ensure(se, req, p)
+		delete(d.paused, se.SessionID)
 		if req.HookTime > 0 && req.HookTime < se.LastStartHook {
 			// A turn end from before the latest turn start: the newer turn is
 			// still running. Use its text only for a message handed over earlier.
@@ -181,6 +184,10 @@ func (d *Daemon) handleSessionEvent(req sockapi.Request) *sockapi.Response {
 				return &sockapi.Response{OK: true, Block: d.wrapFor(se.Agent, &m.Env), BlockID: m.ID, SessionID: se.SessionID}
 			}
 		}
+	case "Pause":
+		// The model stopped but the turn goes on by itself later (agy, background commands).
+		se = d.ensure(se, req, p)
+		d.paused[se.SessionID] = true
 	case "SessionEnd":
 		if se != nil {
 			d.endLive(se)

@@ -74,7 +74,7 @@ session on one machine to hand a task to a Claude session on another and get the
 | D28 | **`cli` mode gives up idle push into Claude** (`claude-channel`, which needs an MCP subscription), so `cli` mode removes `ic-claude`. Claude sessions in `cli` mode receive through `stop-hook` and `tmux` only. The only other delivery difference is the wrapper footer (§8.4). | Stated so nobody builds a second push path. The trade is documented in `doctor` and the README. |
 | D29 | **`intercom ask <target> <prompt>` talks to another agent and prints its answer** (§8.5). Targets: `claude`, `codex`, `google` (the Antigravity CLI, `agy`) and `glm` (Codex on GLM, D25). Each calling session keeps **one conversation per target**: the first ask starts a headless session on this machine, and later asks resume it, so the target remembers. | The user wants to prompt any vendor's agent from the session they are in and see the answer there, the way T3 Code puts several agents in one thread. Resuming one session per target is what makes follow-ups work. |
 | D30 | **`ask` runs on this machine only, in the caller's folder, and needs no `spawn_roots`.** It still obeys `receive`, `deny.cwd`, `deny.names` and `headless_permission_mode`. | `spawn_roots` guards against prompts arriving from other machines. An `ask` comes from a session or person already on this machine and in that folder. The permission mode still limits what the target may do. |
-| D31 | **Google is a headless-only agent, `agy`.** It is spawned and resumed with `agy -p … --output-format json [--conversation <id>]`. It has no hooks, so it can't be a live session, receive at turn end, or show steps in `watch`. Those stay #45. | S10 showed that `agy -p` resumes a conversation by id and reports errors clearly. That is all `ask` needs. |
+| D31 | **Google is `agy`, on this machine only.** It is spawned and resumed headless with `agy -p … --output-format stream-json [--conversation <id>]`. Its hooks (S8) also make an interactive `agy` a live session that receives at turn end and through tmux. No visible spawn. | S10 showed that `agy -p` resumes a conversation by id and reports errors clearly. S8 showed that `SessionStart`, `PreInvocation` and `Stop` carry the session, the turn start and the turn end, and that `Stop` accepts a block decision. |
 | D32 | **`/switch <target>` makes the target who you are talking to, inside your session.** While it's set, everything you type goes to the target through `ask`, and its reply appears as the session's answer. Mechanism: intercom's `UserPromptSubmit` hook runs the ask and returns the reply as `additionalContext`, telling the session's own agent to print it verbatim as `<target>: …`. `/switch back` (or `/switch <own agent>`) ends it. `/switch <target> <prompt>` sends one message without switching. | S10 showed that a hook that blocks the prompt shows the reply but puts your text back in the input box. The `additionalContext` route shows the reply as a normal answer, clears the input, and keeps the conversation in the session's context. The cost is a tiny turn of the session's own model to print it. |
 | D33 | **`/switch` hands the target this session, not just one message** (§8.6). Each forwarded message carries the session's conversation since the last hand-off, rendered from the session's transcript: the whole conversation on the first switch, up to a size cap. | The user switches mid-task and types "continue". The target must know what "continue" refers to. A target that only gets the typed line can't help. |
 | D34 | **A switched target runs with the session's own permission mode**, not `headless_permission_mode`. Claude `default`/`plan` → Codex `-s read-only`; `acceptEdits` → `-s workspace-write`; `bypassPermissions` → `--dangerously-bypass-approvals-and-sandbox`. `ask` keeps using policy (D30). | The user is in the session and chose its mode. A target that can't edit when the session can isn't "using Codex in this session". `ask` is also used by agents on their own, so it keeps the policy default. |
@@ -114,7 +114,7 @@ Not built, and not to be built by default:
 - No broadcast or group messages. One message, one recipient session.
 - No web UI. CLI and MCP only.
 - No Windows. macOS and Linux only.
-- No agents beyond Claude Code, Codex, Gemini CLI, OpenCode and the Antigravity CLI (`agy`, headless only, D31). §6.7 says what adding one takes.
+- No agents beyond Claude Code, Codex, Gemini CLI, OpenCode and the Antigravity CLI (`agy`, D31). §6.7 says what adding one takes.
 - No cross-user messaging (D10), GitHub-org gating, or contacts — v2.
 - No end-to-end encryption or message signing in v1 (§10.3, R1).
 - No billing or account-management UI on the hosted hub.
@@ -1015,14 +1015,14 @@ through `intercom agent …` shell commands (`cli`). Unrelated to the `Transport
 - **Policy (D30).** `receive = false`, `deny.cwd` and `deny.names` refuse it with
   `rejected_by_policy`. `max_headless` applies, and if it is full the ask waits.
 - **Watch.** An ask is an ordinary message, so `intercom watch` shows it. Run events appear for
-  Claude and Codex; `agy` has no stream yet.
+  Claude, Codex and `agy`.
 
 **`agy` agent profile (D31)**
-- **Spawn:** `agy -p "<wrapped>" --output-format json <perm>`.
+- **Spawn:** `agy -p "<wrapped>" --output-format stream-json <perm>`.
 - **Resume:** the same command plus `--conversation <id>`.
-- **Session id:** learned from `conversation_id` in the output. The session is `pending-…` until
+- **Session id:** learned from `conversation_id` in the first output line. The session is `pending-…` until
   then (§6.3 re-key).
-- **Reply:** the `response` field. `status != "SUCCESS"`, an `error` field or a non-zero exit gives
+- **Reply:** the `response` field of the `result` line. `status != "SUCCESS"`, an `error` field or a non-zero exit gives
   no text.
 - **Permission mapping:**
 
@@ -1032,8 +1032,21 @@ through `intercom agent …` shell commands (`cli`). Unrelated to the `Transport
   | `edits` | `--mode accept-edits` |
   | `bypass` | `--dangerously-skip-permissions` |
 
-- **Profile fields:** `streams = false`, `visibleSpawn = false`, no hooks, no `stopHook` and no
-  `promptHook`. An `agy` session is only ever `dormant` or `running-headless`.
+- **Profile fields:** `streams`, `stopHook`, no `visibleSpawn`, no `promptHook`.
+- **Hooks** (`~/.gemini/config/hooks.json`, set `intercom`), as measured in S8:
+
+  | agy hook | Becomes | Notes |
+  |---|---|---|
+  | `SessionStart` | `SessionStart` | |
+  | `PreInvocation` | `UserPromptSubmit` | only `invocationNum` 0; it fires for every model call |
+  | `Stop`, `fullyIdle` true | `Stop` | the final text is read from `transcriptPath`: the last `PLANNER_RESPONSE` since the last `USER_INPUT` |
+  | `Stop`, `fullyIdle` false | a pause | a background command still runs; agy goes on by itself, starting again at `invocationNum` 0, in the same turn |
+
+  Hooks whose `conversationId` isn't `rootConversationId` come from subagents and are ignored. There is no
+  session-end hook: the daemon sees that the process is gone (§6.6). The process is named `antigravity`.
+- **Interrupt.** Esc fires no hook, so the session stays `busy` until its next turn ends.
+- **No visible spawn.** Interactive `agy` asks before commands in `plan` and `accept-edits`, so only `bypass` would
+  meet D23. It also opens with a setup wizard and a trust dialog on first use.
 - **Local only.** `agy` sessions are never synced to the hub (they're excluded from `SyncSessions`),
   and `agy` is not a `spawn.agent` value on the wire, so the hub, D16 and the schema don't change.
   Remote machines can't message them. Asks are local.

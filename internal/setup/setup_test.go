@@ -248,3 +248,58 @@ trust_level = "trusted"
 		t.Fatalf("result is not valid TOML: %v\n%s", err, s)
 	}
 }
+
+func TestAgySetup(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	dir := filepath.Join(h, ".gemini", "config")
+	_ = os.MkdirAll(dir, 0o755)
+	_ = os.WriteFile(filepath.Join(dir, "hooks.json"), []byte(`{"mine":{"Stop":[{"type":"command","command":"/bin/mine"}]}}`), 0o600)
+	// What the README used to tell people to add by hand: no --agent, so its calls had no session.
+	_ = os.WriteFile(filepath.Join(dir, "mcp_config.json"), []byte(`{"mcpServers":{"other":{"command":"o"},"intercom":{"command":"/old","args":["mcp"],"disabled":true}}}`), 0o600)
+	if agyConfigured() {
+		t.Fatal("configured before setup")
+	}
+	for i := 0; i < 2; i++ {
+		if err := installAgy("/opt/my tools/intercom"); err != nil {
+			t.Fatal(err)
+		}
+	}
+	if !agyConfigured() {
+		t.Fatal("not configured after setup")
+	}
+	hooks, _ := readJSON(filepath.Join(dir, "hooks.json"))
+	ours, _ := hooks["intercom"].(map[string]any)
+	if hooks["mine"] == nil || len(ours) != 3 {
+		t.Fatalf("hooks: %v", hooks)
+	}
+	for _, ev := range []string{"SessionStart", "PreInvocation", "Stop"} {
+		l, _ := ours[ev].([]any)
+		if len(l) != 1 || l[0].(map[string]any)["command"] != "'/opt/my tools/intercom' hook agy "+ev {
+			t.Errorf("%s: %v", ev, l)
+		}
+	}
+	mcp, _ := readJSON(filepath.Join(dir, "mcp_config.json"))
+	servers := mcp["mcpServers"].(map[string]any)
+	ic := servers["intercom"].(map[string]any)
+	if servers["other"] == nil || ic["command"] != "/opt/my tools/intercom" || len(ic["args"].([]any)) != 3 {
+		t.Fatalf("mcp: %v", mcp)
+	}
+	if ic["disabled"] != true {
+		t.Error("setup turned a server the user had disabled back on")
+	}
+}
+
+func TestAgySetupLeavesUnreadableConfigAlone(t *testing.T) {
+	h := t.TempDir()
+	t.Setenv("HOME", h)
+	path := filepath.Join(h, ".gemini", "config", "hooks.json")
+	_ = os.MkdirAll(filepath.Dir(path), 0o755)
+	_ = os.WriteFile(path, []byte("// comment\n{}"), 0o600)
+	if err := installAgy("/opt/intercom"); err == nil {
+		t.Fatal("want an error")
+	}
+	if b, _ := os.ReadFile(path); string(b) != "// comment\n{}" {
+		t.Fatalf("changed: %s", b)
+	}
+}

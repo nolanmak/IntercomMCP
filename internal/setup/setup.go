@@ -179,6 +179,9 @@ func Setup(args []string, login func([]string) int) int {
 	if _, err := exec.LookPath("gemini"); err == nil || fileExists(filepath.Join(home(), ".gemini")) {
 		step("add intercom hooks and MCP server to ~/.gemini/settings.json", func() error { return installGemini(bin) })
 	}
+	if hasAgy() {
+		step("add intercom hooks and MCP server to "+agyConfigDir()+" (Antigravity CLI)", func() error { return installAgy(bin) })
+	}
 	if _, err := exec.LookPath("opencode"); err == nil || fileExists(opencodeDir()) {
 		step("install launcher ~/.local/bin/ic-opencode (OpenCode reachable by intercom)", func() error { return installOpencodeLauncher(bin) })
 		step("register MCP server 'intercom' in "+filepath.Join(opencodeDir(), "opencode.json"), func() error { return installOpencodeMCP(bin) })
@@ -220,7 +223,7 @@ func pathEnv() string {
 		}
 		dirs = append(dirs, d)
 	}
-	for _, a := range []string{"claude", "codex", "gemini", "opencode", "tmux"} {
+	for _, a := range []string{"claude", "codex", "gemini", "agy", "opencode", "tmux"} {
 		if p, err := exec.LookPath(a); err == nil {
 			add(filepath.Dir(p))
 		}
@@ -497,6 +500,18 @@ func opencodeDir() string {
 
 // readJSON reads a JSON object file (missing = empty) and backs it up.
 func readJSON(path string) (map[string]any, error) {
+	m, err := parseJSONFile(path)
+	if err != nil {
+		return nil, err
+	}
+	if b, err := os.ReadFile(path); err == nil {
+		_ = os.WriteFile(path+".intercom-backup", b, 0o600)
+	}
+	return m, nil
+}
+
+// parseJSONFile reads a JSON object without touching the file. A missing file is empty.
+func parseJSONFile(path string) (map[string]any, error) {
 	m := map[string]any{}
 	b, err := os.ReadFile(path)
 	if err != nil {
@@ -505,7 +520,6 @@ func readJSON(path string) (map[string]any, error) {
 	if err := json.Unmarshal(b, &m); err != nil {
 		return nil, fmt.Errorf("%s is not plain JSON (comments aren't supported here): %w", path, err)
 	}
-	_ = os.WriteFile(path+".intercom-backup", b, 0o600)
 	return m, nil
 }
 
@@ -673,6 +687,9 @@ func Doctor(args []string) int {
 		b, _ := os.ReadFile(filepath.Join(home(), ".gemini", "settings.json"))
 		g := string(b)
 		check(strings.Contains(g, "hook gemini AfterAgent") && strings.Contains(g, `"intercom"`), "Gemini CLI hooks and MCP server", "run `intercom setup`")
+	}
+	if hasAgy() {
+		check(agyConfigured(), "Antigravity CLI hooks and MCP server", "run `intercom setup`")
 	}
 	if _, err := exec.LookPath("opencode"); err == nil {
 		_, perr := os.Stat(filepath.Join(home(), ".local", "bin", "ic-opencode"))
