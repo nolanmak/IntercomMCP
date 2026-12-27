@@ -24,7 +24,7 @@ func validateInterface(agent, mode string) error {
 		return nil
 	case "codex":
 		if mode == "cli" {
-			return errors.New("Codex CLI interface is unavailable until S9 verifies daemon socket access in every run kind and confirms the skill location")
+			return errors.New("Codex stays on MCP: its read-only and workspace-write sandboxes block the intercom daemon socket (spike S9), so `intercom agent` commands cannot work there")
 		}
 		return nil
 	default:

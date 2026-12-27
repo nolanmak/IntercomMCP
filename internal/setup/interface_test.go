@@ -162,3 +162,19 @@ func TestCodexManagedBlockRoundTrip(t *testing.T) {
 		}
 	}
 }
+
+// S9 measured this, so the refusal says what blocks it and what to use, not that a check is pending.
+func TestCodexInterfaceRefusalGivesTheReason(t *testing.T) {
+	err := validateInterface("codex", "cli")
+	if err == nil {
+		t.Fatal("codex cli was accepted")
+	}
+	for _, want := range []string{"S9", "sandbox", "socket", "MCP"} {
+		if !strings.Contains(err.Error(), want) {
+			t.Errorf("%q does not mention %q", err, want)
+		}
+	}
+	if strings.Contains(err.Error(), "until") {
+		t.Errorf("%q reads as pending", err)
+	}
+}

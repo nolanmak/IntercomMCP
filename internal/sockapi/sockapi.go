@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"net"
+	"syscall"
 	"time"
 
 	"github.com/nolanmak/IntercomMCP/internal/config"
@@ -212,11 +213,21 @@ type Event struct {
 // ErrNoDaemon means the socket could not be reached.
 var ErrNoDaemon = errors.New("intercom daemon is not running (start it with `intercom daemon` or `intercom setup`)")
 
+// ErrSocketBlocked means the daemon may well be running, but this process isn't allowed to reach it.
+var ErrSocketBlocked = errors.New("this process is not allowed to connect to the intercom daemon socket: an agent sandbox is blocking it (use the intercom MCP tools instead)")
+
+func dialError(err error) error {
+	if errors.Is(err, syscall.EPERM) || errors.Is(err, syscall.EACCES) {
+		return ErrSocketBlocked
+	}
+	return ErrNoDaemon
+}
+
 // Call performs one request/response round trip.
 func Call(req Request, timeout time.Duration) (*Response, error) {
 	conn, err := net.DialTimeout("unix", config.SocketPath(), 2*time.Second)
 	if err != nil {
-		return nil, ErrNoDaemon
+		return nil, dialError(err)
 	}
 	defer conn.Close()
 	if timeout > 0 {
@@ -248,7 +259,7 @@ type Subscription struct {
 func Subscribe(agentPID int, channel bool) (*Subscription, error) {
 	conn, err := net.DialTimeout("unix", config.SocketPath(), 2*time.Second)
 	if err != nil {
-		return nil, ErrNoDaemon
+		return nil, dialError(err)
 	}
 	s := &Subscription{conn: conn, r: bufio.NewReader(conn), enc: json.NewEncoder(conn)}
 	if err := s.enc.Encode(Request{Op: OpSubscribe, Caller: Caller{AgentPID: agentPID}, Channel: channel}); err != nil {
@@ -290,7 +301,7 @@ type WatchConn struct {
 func Watch(req Request) (*WatchConn, error) {
 	conn, err := net.DialTimeout("unix", config.SocketPath(), 2*time.Second)
 	if err != nil {
-		return nil, ErrNoDaemon
+		return nil, dialError(err)
 	}
 	req.Op = OpWatch
 	if err := json.NewEncoder(conn).Encode(req); err != nil {

@@ -43,11 +43,7 @@ intercom doctor         # check everything
 
 `setup` edits `~/.claude/settings.json` and `~/.codex/config.toml` (backups are written next to them as `*.intercom-backup`) and registers the MCP server with `claude mcp add --scope user`.
 
-Claude uses MCP by default. After the agent CLI commands are installed, switch with
-`intercom interface cli claude` and restart Claude with `claude`. CLI mode receives through the
-stop hook or tmux, so idle channel push is off. Switch back with `intercom interface mcp claude`
-and restart with `ic-claude`. Plain `setup` uses the saved selection, and `setup --interface`
-sets it for the agents being configured. Codex CLI mode is gated on S9's socket and skill checks.
+Agents use the intercom MCP server by default. Claude Code can use shell commands instead: see [MCP and CLI interfaces](#mcp-and-cli-interfaces).
 
 Two one-time steps it can't do for you:
 
@@ -70,12 +66,28 @@ Two one-time steps it can't do for you:
 
 ## MCP and CLI interfaces
 
-- **`mcp`** is the interface installed by `intercom setup`. Agents call tools such as `list_sessions`, `send` and `reply` through the intercom MCP server. Claude Code uses that server's channel for instant delivery into idle sessions started with `ic-claude`.
-- **`cli`** uses shell commands such as `intercom sessions` and `intercom send … --wait`. Claude Code, Codex, Gemini CLI, OpenCode and Antigravity CLI can run these commands if their shell tool can execute `intercom` on `PATH`. Shell access lets an agent send messages. Receiving messages in that agent's own session still depends on its delivery integration.
+- **`mcp`** (default): the agent calls tools such as `list_sessions`, `send` and `reply` through the intercom MCP server. Each open session runs its own server process (about 5 MB, idle) and carries the tool descriptions in its context.
+- **`cli`**: the agent runs `intercom agent …` in its shell instead, taught by a skill. Nothing runs until intercom is used.
 
-You can use the CLI commands directly from an agent session or a terminal today. To use them without MCP, disable the `intercom` MCP server in the agent's configuration and start a fresh session. In Claude Code, start with plain `claude`. Without the MCP channel, `ic-claude` is unavailable for instant idle delivery. An idle Claude session can pick up a queued message at the end of its next turn, or receive it through the tmux adapter when available.
+```sh
+intercom interface              # show each agent's interface
+intercom interface cli claude   # switch Claude Code to shell commands
+intercom interface mcp claude   # switch back
+```
 
-To return to MCP tools, re-enable the `intercom` server and start a fresh session. If you removed the registration, rerun `intercom setup` (or use the `agy mcp add` command above for Antigravity CLI). Start Claude with `ic-claude` to restore channel delivery. A managed switch between `mcp` and `cli` modes is tracked in [#55](https://github.com/nolanmak/IntercomMCP/issues/55).
+Restart open sessions after switching. Plain `intercom setup` keeps your choice; `setup --interface cli|mcp` changes it.
+
+**What `cli` gives up:** instant delivery into an idle Claude session. That needs the MCP channel, so `ic-claude` is removed and you start Claude with plain `claude`. Messages arrive at the end of the session's next turn, or at once if it runs in tmux. Everything else works the same: sending, waiting, replying, closed sessions, `/switch` and `intercom ask`.
+
+**What the switch changes:** it removes the MCP registration and `ic-claude`, installs the CLI skill and a `~/.local/bin/intercom` link, and adds one Claude permission, `Bash(intercom agent:*)`. That rule lets Claude run those commands without a prompt; it does not approve anything chained to them. Switching back undoes all of it except the link, and keeps the rule if you had added it yourself. `intercom doctor` checks the parts for the interface in use.
+
+| | `cli` | Why not |
+|---|---|---|
+| Claude Code | ✓ | |
+| Codex | — | its read-only and workspace-write sandboxes block the connection to the intercom daemon ([S9](docs/spikes.md)); MCP servers run outside the sandbox |
+| Gemini CLI, OpenCode | — | no known place to install the skill |
+
+An agent without the skill, such as Antigravity CLI, can still run `intercom send` and `intercom sessions` like you would in a terminal.
 
 ## Use
 
